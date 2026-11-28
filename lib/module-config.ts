@@ -33,7 +33,7 @@ export const MODULE_GROUPS: readonly ModuleGroup[] = [
     key: "comms",
     label: "Comms",
     description:
-      "Mail, saved templates, scheduled sends and sequences, campaign reporting, the contact book, SMS, and WhatsApp.",
+      "Mail, saved templates, scheduled sends, campaign reporting, the contact book, SMS, and WhatsApp.",
     modules: [
       "inbox",
       "mailTemplates",
@@ -70,8 +70,8 @@ export const MODULE_GROUPS: readonly ModuleGroup[] = [
 export const MODULE_DESCRIPTIONS: Record<FeatureKey, string> = {
   inbox: "Gmail-backed mail client, composer, and mass send.",
   mailTemplates:
-    "Saved subject + body templates, inserted from the composer and sequence step editors. No page of its own — switching this off removes the Templates button everywhere.",
-  sequences: "Scheduled sends and multi-step sequences: queued email with follow-ups that sends on its own, with pause, cancel, and per-recipient status.",
+    "Saved subject + body templates, inserted from the composer and the scheduled send editor. No page of its own — switching this off removes the Templates button everywhere.",
+  sequences: "Scheduled sends: queued email with follow-ups that goes out on its own, with pause, cancel, and per-recipient status.",
   campaigns: "Open/click reporting for mail sent from the composer.",
   contacts: "Team directory and synced Google Contacts.",
   sms: "Two-way SMS threads over Exotel.",

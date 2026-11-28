@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Megaphone, Search } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 import { Skeleton } from "@/components/Skeleton";
+import { ListPager, pageSlice } from "@/components/ListPager";
 import { titleCase } from "@/lib/title-case";
 import type { CampaignListItem } from "@/app/api/campaigns/route";
 
@@ -59,9 +60,13 @@ export default function CampaignsPage() {
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const filtered = q ? campaigns.filter((c) => c.campaignName.toLowerCase().includes(q)) : campaigns;
+    const filtered = q ? campaigns.filter((c) => c.campaignName.toLowerCase().includes(q) || (c.sentBy?.name ?? "").toLowerCase().includes(q)) : campaigns;
     return sortCampaigns(filtered, sortKey);
   }, [campaigns, search, sortKey]);
+
+  const [pageNo, setPageNo] = useState(1);
+  useEffect(() => setPageNo(1), [search, sortKey]);
+  const paged = pageSlice(visible, pageNo);
 
   const empty = !loading && campaigns.length === 0;
 
@@ -125,7 +130,7 @@ export default function CampaignsPage() {
         </p>
       ) : (
         <ul className="divide-y divide-[var(--color-border)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]">
-          {visible.map((c) => (
+          {paged.rows.map((c) => (
             <li
               key={c.campaignId}
               data-testid={`campaigns-list-item-${c.campaignId}`}
@@ -145,6 +150,7 @@ export default function CampaignsPage() {
                     </p>
                     <p className="font-mono mt-0.5 text-[11.5px] text-[var(--color-text-faint)]">
                       {titleCase("Sent")} {formatDate(c.firstSentAt)}
+                      {c.sentBy && !c.sentBy.isMe ? ` · by ${c.sentBy.name}` : ""}
                     </p>
                   </div>
                 </div>
@@ -157,6 +163,9 @@ export default function CampaignsPage() {
           ))}
         </ul>
       )}
+      {!loading && visible.length > 0 ? (
+        <ListPager total={visible.length} page={paged.page} pages={paged.pages} start={paged.start} shown={paged.rows.length} onPage={setPageNo} />
+      ) : null}
     </div>
   );
 }

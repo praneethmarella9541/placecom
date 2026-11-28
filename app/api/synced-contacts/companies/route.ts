@@ -28,7 +28,7 @@ export type SyncedCompanyRow = {
    * BYOM only: whether anyone at this domain was seen in the common mailbox / in any individual
    * mailbox. Absent when the module is off. Never says whose.
    */
-  sources?: { common: boolean; byom: boolean };
+  sources?: { common: boolean; byom: boolean; mailboxIds?: string[] };
 };
 
 // Best-first, matching bucketEmailConnection's own ordering (lib/email-connection-strength.ts).
@@ -174,13 +174,14 @@ export async function GET(request: Request) {
   const sourceByEmail = orgOwnerId ? await loadContactSourceFlags(orgOwnerId, user.id) : null;
   function withSources(companies: SyncedCompanyRow[], rows: Row[]): SyncedCompanyRow[] {
     if (!sourceByEmail) return companies;
-    const byDomain = new Map<string, { common: boolean; byom: boolean }>();
+    const byDomain = new Map<string, { common: boolean; byom: boolean; mailboxIds?: string[] }>();
     for (const r of rows) {
       const flags = sourceByEmail.get(r.email);
       if (!flags || !r.domain) continue;
       const cur = byDomain.get(r.domain) ?? { common: false, byom: false };
       cur.common ||= flags.common;
       cur.byom ||= flags.mine || flags.others;
+      if (flags.mailboxIds?.length) cur.mailboxIds = Array.from(new Set([...(cur.mailboxIds ?? []), ...flags.mailboxIds]));
       byDomain.set(r.domain, cur);
     }
     // A domain whose contacts have no source row yet (synced before 0095's next sync) reads as common.

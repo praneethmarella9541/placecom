@@ -1,0 +1,76 @@
+import "server-only";
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { commonMailboxId, isByomEnabled } from "@/lib/mailbox-context";
+import { isMailboxAccessLevel } from "@/lib/mailbox-context-shared";
+import { invalidateMailboxTokenCache } from "@/lib/mailbox-google-token";
+import { invalidateResolvedMailboxCache } from "@/lib/mailbox-google-access";
+
+export const INVITE_TTL_HOURS = 24;
+
+/**
+ * Accepts the invite waiting for this address, if any: the person joins the inviting admin's team as
+ * staff, and with BYOM on gets the common-mailbox access the invite carries (without a grant, a member
+ * with their own mailbox would start with none). Runs after a Google sign-in, which is what proves the
+ * address is theirs. Best effort — returns whether they joined; a failure just leaves them on /no-access.
+ *
+ * Someone already on a team, or an admin, is left alone.
+ */
+export async function acceptPendingInvite(
+  svc: SupabaseClient,
+  params: { userId: string; email: string | null }
+): Promise<boolean> {
+  const email = params.email?.trim().toLowerCase();
+  if (!email) return false;
+
+  const find = (cols: string) =>
+    svc
+      .from("team_invites")
+      .select(cols)
+      .eq("email", email)
+      .is("accepted_at", null)
+      .gt("expires_at", new Date().toISOString())
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+  let { data: found, error } = await find("id, org_owner_id, access_level, group_id");
+  // 0106 (invite groups) not applied: accept without a group rather than not at all.
+  if (error && /group_id/i.test(error.message ?? "")) ({ data: found, error } = await find("id, org_owner_id, access_level"));
+  if (error || !found) return false; // none, or 0105 not applied
+  const invite = found as unknown as { id: string; org_owner_id: string; access_level: unknown; group_id?: string | null };
+
+  const { data: profile } = await svc.from("profiles").select("role, mailbox_owner_id").eq("id", params.userId).maybeSingle();
+  if (profile?.role === "admin" || profile?.mailbox_owner_id) return false;
+
+  const now = new Date().toISOString();
+  const orgOwnerId = invite.org_owner_id;
+  const groupId = invite.group_id ?? null;
+  const { error: joinErr } = profile
+    ? await svc.from("profiles").update({ role: "staff", mailbox_owner_id: orgOwnerId, updated_at: now, ...(groupId ? { group_id: groupId } : {}) }).eq("id", params.userId).is("mailbox_owner_id", null)
+    : await svc.from("profiles").insert({
+        id: params.userId,
+        role: "staff",
+        mailbox_owner_id: orgOwnerId,
+        display_username: email.split("@")[0],
+        ...(groupId ? { group_id: groupId } : {}),
+      });
+  if (joinErr) return false;
+
+  await svc.from("team_invites").update({ accepted_at: now, accepted_user_id: params.userId }).eq("id", invite.id);
+
+  try {
+    if (await isByomEnabled(svc)) {
+      const commonId = await commonMailboxId(svc, orgOwnerId);
+      if (commonId && isMailboxAccessLevel(invite.access_level)) {
+        await svc
+          .from("user_mailbox_permissions")
+          .upsert({ user_id: params.userId, mailbox_id: commonId, access_level: invite.access_level }, { onConflict: "user_id,mailbox_id" });
+      }
+    }
+  } catch {
+    // The member is on the team; an admin can set their mailbox access from the Team page.
+  }
+  invalidateMailboxTokenCache(params.userId);
+  invalidateResolvedMailboxCache(params.userId);
+  return true;
+}

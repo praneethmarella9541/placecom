@@ -5,6 +5,7 @@ import Link from "next/link";
 import { AlertTriangle, CalendarClock, Loader2, Pause, Play, Search, Trash2, Users } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 import { Skeleton } from "@/components/Skeleton";
+import { ListPager, pageSlice } from "@/components/ListPager";
 import { titleCase } from "@/lib/title-case";
 import { SequenceStatusPill } from "@/components/SequenceStatusPill";
 import type { SequenceListItem } from "@/lib/sequence-types";
@@ -138,6 +139,10 @@ export default function ScheduledPage() {
     return sequences.filter((s) => !q || s.name.toLowerCase().includes(q));
   }, [sequences, search]);
 
+  const [pageNo, setPageNo] = useState(1);
+  useEffect(() => setPageNo(1), [search]);
+  const paged = pageSlice(filtered, pageNo);
+
   const empty = !loading && sequences.length === 0;
 
   return (
@@ -213,7 +218,7 @@ export default function ScheduledPage() {
           </p>
         ) : (
           <ul className="divide-y divide-[var(--color-border)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]">
-            {filtered.map((s) => {
+            {paged.rows.map((s) => {
               const finished = isFinished(s);
               const waiting = s.counts.active + s.counts.paused;
               const canToggle = s.status === "active" || s.status === "paused";
@@ -224,7 +229,7 @@ export default function ScheduledPage() {
                   className="flex items-center gap-1 pr-2 transition-colors hover:bg-[var(--color-surface-offset)]"
                 >
                   <Link
-                    href={`/sequences/${encodeURIComponent(s.id)}`}
+                    href={`/scheduled/${encodeURIComponent(s.id)}`}
                     className="flex min-w-0 flex-1 flex-col gap-2.5 py-4 pl-4 pr-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:pl-5 sm:pr-3"
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-3.5">
@@ -237,6 +242,7 @@ export default function ScheduledPage() {
                         </p>
                         <p className="font-mono mt-0.5 text-[11.5px] text-[var(--color-text-faint)]">
                           {s.emailStepCount} {s.emailStepCount === 1 ? "email" : "emails"}
+                          {s.createdByName && !s.createdByMe ? ` · by ${s.createdByName}` : ""}
                           {" · "}
                           {s.status === "active" && s.nextRunAt
                             ? `${titleCase("Next send")} ${formatNextSend(s.nextRunAt)}`
@@ -322,6 +328,11 @@ export default function ScheduledPage() {
             })}
           </ul>
         )}
+        {!loading && filtered.length > 0 ? (
+          <div className="mt-3">
+            <ListPager total={filtered.length} page={paged.page} pages={paged.pages} start={paged.start} shown={paged.rows.length} onPage={setPageNo} />
+          </div>
+        ) : null}
       </div>
     </div>
   );

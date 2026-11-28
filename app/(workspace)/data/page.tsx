@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
-  ArrowDown, ArrowUp, Box, Building2, ChevronLeft, ChevronRight, CircleDollarSign, Download, KanbanSquare, ShieldCheck, Star, Upload, Loader2, Plus, Search, SlidersHorizontal, Users, X,
+  ArrowDown, ArrowUp, Box, Building2, CircleDollarSign, Download, KanbanSquare, ShieldCheck, Star, Upload, Loader2, Plus, Search, SlidersHorizontal, Users, X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AttributeDef, RecordFilter, RecordRow } from "@/lib/data-model/types";
@@ -17,6 +17,8 @@ import { AttributesModal } from "@/components/data/AttributesModal";
 import { ColumnPicker } from "@/components/data/ColumnPicker";
 import { FilterBar } from "@/components/data/FilterBar";
 import { SimpleDropdown, type DropdownOption } from "@/components/SimpleDropdown";
+import { ListPager } from "@/components/ListPager";
+import { useMailboxSourceLabels, type MailboxSourceLabels } from "@/lib/mailbox-source-labels";
 import { useModuleVisibility } from "@/lib/module-visibility";
 import { ListsTab, type ListSummary } from "@/components/data/ListsTab";
 import { ViewBar } from "@/components/data/ViewBar";
@@ -187,17 +189,10 @@ export default function DataPage() {
 // Records table
 // ---------------------------------------------------------------------------
 
-const SOURCE_OPTIONS: DropdownOption<"all" | "common" | "byom">[] = [
-  { value: "all", label: "All contacts" },
-  { value: "common", label: "Common mailbox contacts" },
-  { value: "byom", label: "BYOM contacts" },
-];
-
-const COMPANY_SOURCE_OPTIONS: DropdownOption<"all" | "common" | "byom">[] = [
-  { value: "all", label: "All companies" },
-  { value: "common", label: "Common mailbox companies" },
-  { value: "byom", label: "BYOM companies" },
-];
+/** Source filter for People / Companies, worded like the account switcher. */
+function sourceOptions(noun: "contacts" | "companies", labels: MailboxSourceLabels): DropdownOption<string>[] {
+  return [{ value: "all", label: `All ${noun}` }, { value: "common", ...labels.commonParts }, ...labels.individual];
+}
 
 function RecordsTable({
   object,
@@ -231,11 +226,15 @@ function RecordsTable({
   const [rulesOpen, setRulesOpen] = useState(false);
   const [filters, setFilters] = useState<RecordFilter[]>([]);
   // BYOM: People and Companies seen in the common mailbox / in any individual mailbox. Not part of a saved view.
+  const mailboxLabels = useMailboxSourceLabels();
   const sourceEnabled = useModuleVisibility().isVisible("byom") && (object.slug === "people" || object.slug === "companies");
-  const [source, setSource] = useState<"all" | "common" | "byom">("all");
+  const [source, setSource] = useState<string>("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [members, setMembers] = useState<{ id: string; name: string }[]>([]);
   const [editing, setEditing] = useState<{ id: string; slug: string } | null>(null);
+  // Pending "open this record" after a row click, cancelled by the second click of a double-click.
+  const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (openTimer.current) clearTimeout(openTimer.current); }, []);
   const [reload, setReload] = useState(0);
 
   const visibleAttributes = useMemo(() => object.attributes.filter((a) => !a.archived_at), [object]);
@@ -419,7 +418,7 @@ function RecordsTable({
         <SimpleDropdown
           label="Source"
           value={source}
-          options={object.slug === "companies" ? COMPANY_SOURCE_OPTIONS : SOURCE_OPTIONS}
+          options={sourceOptions(object.slug === "companies" ? "companies" : "contacts", mailboxLabels)}
           onChange={(v) => {
             setSource(v);
             setPage(1);
@@ -485,9 +484,20 @@ function RecordsTable({
               <tr
                 key={rec.id}
                 tabIndex={0}
-                onClick={canWrite ? undefined : () => router.push(`/data/${rec.id}`)}
+                // The whole row opens the record. Someone who can edit also double-clicks a cell to edit it in
+                // place, so a single click waits a moment to see whether a second one follows.
+                onClick={(e) => {
+                  if ((e.target as HTMLElement).closest("a, button, input, select, textarea, label")) return;
+                  if (!canWrite) return router.push(`/data/${rec.id}`);
+                  if (openTimer.current) clearTimeout(openTimer.current);
+                  openTimer.current = setTimeout(() => router.push(`/data/${rec.id}`), 220);
+                }}
+                onMouseDown={(e) => {
+                  // A double-click would otherwise select a word of the cell it edits.
+                  if (e.detail > 1) e.preventDefault();
+                }}
                 onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && router.push(`/data/${rec.id}`)}
-                className={cn("group focus:outline-none", !canWrite && "cursor-pointer", selected.has(rec.id) ? "bg-[var(--color-primary-tint)]" : "hover:bg-[var(--color-surface-2)] focus:bg-[var(--color-surface-2)]")}
+                className={cn("group cursor-pointer focus:outline-none", selected.has(rec.id) ? "bg-[var(--color-primary-tint)]" : "hover:bg-[var(--color-surface-2)] focus:bg-[var(--color-surface-2)]")}
               >
                 <td className="border-b border-[var(--color-border)] px-3" onClick={(e) => e.stopPropagation()}>
                   <input
@@ -515,8 +525,17 @@ function RecordsTable({
                 {columns.map((c) => (
                   <td
                     key={c.slug}
-                    onClick={canWrite && c.type !== "checkbox" && !(editing?.id === rec.id && editing.slug === c.slug) ? () => setEditing({ id: rec.id, slug: c.slug }) : undefined}
-                    className={cn("overflow-hidden border-b border-[var(--color-border)] px-3 py-1.5 text-[var(--color-text-muted)]", canWrite && c.type !== "checkbox" && "cursor-text hover:bg-[var(--color-surface-offset)]")}
+                    onClick={editing?.id === rec.id && editing.slug === c.slug ? (e) => e.stopPropagation() : undefined}
+                    onDoubleClick={
+                      canWrite && c.type !== "checkbox" && !(editing?.id === rec.id && editing.slug === c.slug)
+                        ? () => {
+                            if (openTimer.current) clearTimeout(openTimer.current);
+                            setEditing({ id: rec.id, slug: c.slug });
+                          }
+                        : undefined
+                    }
+                    title={canWrite && c.type !== "checkbox" ? "Double-click to edit" : undefined}
+                    className="overflow-hidden border-b border-[var(--color-border)] px-3 py-1.5 text-[var(--color-text-muted)]"
                   >
                     {editing?.id === rec.id && editing.slug === c.slug ? (
                       <CellEditor
@@ -575,20 +594,15 @@ function RecordsTable({
         )}
       </div>
 
-      <div className="flex items-center justify-between text-[12.5px] text-[var(--color-text-muted)]">
-        <span>{total.toLocaleString("en-IN")} {total === 1 ? object.singular_name.toLowerCase() : object.plural_name.toLowerCase()}</span>
-        {pages > 1 && (
-          <div className="flex items-center gap-2">
-            <span>Page {page} of {pages.toLocaleString("en-IN")}</span>
-            <button type="button" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage((p) => p - 1)} className="btn-ghost h-8 w-8 p-0 disabled:opacity-40">
-              <ChevronLeft className="mx-auto h-4 w-4" />
-            </button>
-            <button type="button" aria-label="Next page" disabled={page >= pages} onClick={() => setPage((p) => p + 1)} className="btn-ghost h-8 w-8 p-0 disabled:opacity-40">
-              <ChevronRight className="mx-auto h-4 w-4" />
-            </button>
-          </div>
-        )}
-      </div>
+      {/* Paged on the server, 50 a page; the count is in the heading, so the pager only shows past one page. */}
+      <ListPager
+        total={total}
+        page={page}
+        pages={pages}
+        start={(page - 1) * PAGE_SIZE}
+        shown={records.length}
+        onPage={setPage}
+      />
 
       {fieldsOpen && (
         <AttributesModal

@@ -34,7 +34,7 @@ const NAME_PART_VARIABLES: ComposeVariable[] = [
 const EMAIL_VARIABLE: ComposeVariable = {
   key: "email",
   label: "Email",
-  hint: "The address this sequence is sent to",
+  hint: "The address this scheduled send is sent to",
 };
 
 /** Offered by the `{` picker in every sequence step. */

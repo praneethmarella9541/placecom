@@ -16,6 +16,8 @@ export type ContactSourceFlags = {
   mine: boolean;
   /** Seen in somebody else's individual mailbox. */
   others: boolean;
+  /** Every individual mailbox that saw it, so the Source filter can name them. Never any mail. */
+  mailboxIds?: string[];
 };
 
 export type ContactSourceFilter = "all" | "common" | "byom";
@@ -59,8 +61,11 @@ export async function loadContactSourceFlags(
   for (const row of data) {
     const flags = map.get(row.email) ?? { common: false, mine: false, others: false };
     if (commonIds.has(row.mailbox_id)) flags.common = true;
-    else if (row.owner_user_id === viewerId) flags.mine = true;
-    else flags.others = true;
+    else {
+      if (row.owner_user_id === viewerId) flags.mine = true;
+      else flags.others = true;
+      (flags.mailboxIds ??= []).push(row.mailbox_id);
+    }
     map.set(row.email, flags);
   }
   return map;

@@ -7,8 +7,9 @@ import { getConnectionStrengthSettings } from "@/lib/connection-strength-setting
 export const runtime = "nodejs";
 
 const RANK: Record<string, number> = { Good: 3, Weak: 2, "Very weak": 1, "No communication": 0 };
-type Source = "all" | "common" | "byom" | "mine";
-const SOURCES = new Set<Source>(["all", "common", "byom", "mine"]);
+type Source = "all" | "common" | "byom" | "mine" | `mb:${string}`;
+const SOURCES = new Set<string>(["all", "common", "byom", "mine"]);
+const MAILBOX_SOURCE = /^mb:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type SourceRow = {
   email: string;
@@ -32,7 +33,8 @@ type SourceRow = {
  * `all` (the default) is the merged contact, as before. With BYOM on, the same figures can be
  * taken from one kind of mailbox — the common mailbox, individual (BYOM) mailboxes combined, or
  * the viewer's own — from synced_contact_sources. Members' individual mailboxes are only ever
- * combined, never named: the block says "BYOM mailboxes", not whose.
+ * named: `source=mb:<mailbox id>` takes the figures from one individual mailbox, which the filter
+ * lists by name. Only figures (counts and dates), never any mail.
  *
  * Values are as of the last contact sync (they are not recomputed here), and never edited by hand.
  * Shared by the whole org, like the contact book itself — figures only, never mail.
@@ -44,7 +46,7 @@ export async function GET(request: Request, props: { params: Promise<{ id: strin
   const { record, object } = found;
 
   const rawSource = new URL(request.url).searchParams.get("source") as Source | null;
-  const requested: Source = rawSource && SOURCES.has(rawSource) ? rawSource : "all";
+  const requested: Source = rawSource && (SOURCES.has(rawSource) || MAILBOX_SOURCE.test(rawSource)) ? (rawSource as Source) : "all";
   const byom = await isByomEnabled(svc);
 
   const list = (slug: string) => {
@@ -64,8 +66,8 @@ export async function GET(request: Request, props: { params: Promise<{ id: strin
   if (byom) {
     const { data } = await svc.from("mailboxes").select("id, mailbox_type, owner_user_id, status").eq("org_owner_id", orgOwnerId);
     mailboxes = (data ?? []).filter((m) => m.mailbox_type === "common" || m.status === "active") as typeof mailboxes;
-    const hasOwn = mailboxes.some((m) => m.mailbox_type === "individual" && m.owner_user_id === userId);
-    options = hasOwn ? ["all", "common", "byom", "mine"] : ["all", "common", "byom"];
+    // Everyone picks individual mailboxes one by one, by name.
+    options = ["all", "common", ...mailboxes.filter((m) => m.mailbox_type === "individual").map((m) => `mb:${m.id}` as const)];
   }
   const source: Source = options && options.includes(requested) ? requested : "all";
 
@@ -99,6 +101,7 @@ export async function GET(request: Request, props: { params: Promise<{ id: strin
     const isCommon = commonIds.has(r.mailbox_id);
     if (source === "common") return isCommon;
     if (source === "byom") return !isCommon;
+    if (source.startsWith("mb:")) return r.mailbox_id === source.slice(3);
     return !isCommon && r.owner_user_id === userId;
   };
   const columns = "email, mailbox_id, owner_user_id, last_interaction_at, message_count_total, message_count_90d, recent_message_dates, has_outbound_contact, has_direct_contact";

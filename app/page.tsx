@@ -66,6 +66,18 @@ export default function HomePage() {
     };
   }, []);
 
+  // An invite email links here as /?invite=<address>: go straight to Google instead of making the
+  // person find the button. The param is cleared first, so cancelling Google's screen doesn't loop.
+  useEffect(() => {
+    if (!ready || signedIn) return;
+    const params = new URLSearchParams(window.location.search);
+    const invited = params.get("invite")?.trim();
+    if (!invited) return;
+    window.history.replaceState({}, "", window.location.pathname);
+    void signInWithGoogle(MAGIC_EMAIL_RE.test(invited) ? invited : undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, signedIn]);
+
   useEffect(() => {
     if (!signedIn) {
       setRole(null);
@@ -104,7 +116,7 @@ export default function HomePage() {
     };
   }, [signedIn]);
 
-  async function signInWithGoogle() {
+  async function signInWithGoogle(loginHint?: string) {
     const origin = window.location.origin;
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
@@ -118,6 +130,8 @@ export default function HomePage() {
           // skips the consent screen and Google then omits the refresh_token on
           // subsequent sign-ins — which is why long-lived sessions break.
           prompt: "consent",
+          // From an invite email: pre-selects the invited address on Google's account chooser.
+          ...(loginHint ? { login_hint: loginHint } : {}),
         },
       },
     });
@@ -252,7 +266,7 @@ export default function HomePage() {
 
   const features = [
     { n: "01", text: "Shared inbox for the whole placement team" },
-    { n: "02", text: "Email sequences and mass mail from your own Gmail" },
+    { n: "02", text: "Scheduled emails and mass mail from your own Gmail" },
     { n: "03", text: "CRM pipeline with stages and interaction history" },
     { n: "04", text: "Calendar sync across the whole placement team" },
   ];

@@ -26,6 +26,8 @@ export type AdminTeamMember = {
   ownMailbox?: { address: string | null; status: string } | null;
   /** BYOM: effective access to the common mailbox (see lib/mailbox-context.ts). Absent when the module is off. */
   commonAccess?: MailboxAccessLevel;
+  /** True when an admin set it, false when it is the default. */
+  commonAccessExplicit?: boolean;
 };
 
 export type AdminTeamPrefetchSnapshot = {

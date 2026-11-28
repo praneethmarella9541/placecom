@@ -42,6 +42,13 @@ const nextConfig = {
   outputFileTracingRoot: path.dirname(fileURLToPath(import.meta.url)),
   // Don't advertise the framework in an X-Powered-By header.
   poweredByHeader: false,
+  // The Scheduled page used to live at /sequences; keep old bookmarks and links working.
+  async redirects() {
+    return [
+      { source: "/sequences", destination: "/scheduled", permanent: true },
+      { source: "/sequences/:id", destination: "/scheduled/:id", permanent: true },
+    ];
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

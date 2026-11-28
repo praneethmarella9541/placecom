@@ -111,7 +111,7 @@ export type ListQuery = {
    * BYOM, People and Companies: keep the ones whose email address (or domain) was seen in the common mailbox, or in any
    * individual (BYOM) mailbox. Org-level flags kept by the 0096 triggers — never whose mailbox.
    */
-  source?: "common" | "byom";
+  source?: "common" | "byom" | `mb:${string}`;
 };
 
 /** A search term made safe for a PostgREST `ilike` value: no wildcards or filter punctuation. */
@@ -120,9 +120,12 @@ function likeTerm(raw: string): string {
 }
 
 /** The `source` query parameter: only meaningful for People and Companies; anything else is ignored. */
-export function parseSourceParam(raw: string | null, objectSlug: string): "common" | "byom" | undefined {
+export function parseSourceParam(raw: string | null, objectSlug: string): "common" | "byom" | `mb:${string}` | undefined {
   if (objectSlug !== "people" && objectSlug !== "companies") return undefined;
-  return raw === "common" || raw === "byom" ? raw : undefined;
+  if (raw === "common" || raw === "byom") return raw;
+  // One named individual mailbox (the filter lists them by name). Scoped to the org in the database function.
+  if (raw && /^mb:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) return raw as `mb:${string}`;
+  return undefined;
 }
 
 /**
@@ -155,15 +158,22 @@ export async function listRecords(
   const page = Math.max(Math.trunc(query.page ?? 1) || 1, 1);
   const known = new Set(attrs.filter((a) => !a.archived_at).map((a) => a.slug));
 
-  let q = svc
-    .from("data_records")
-    .select(RECORD_COLUMNS, { count: "exact" })
+  // One named mailbox reads through a database function (0104): the records whose address or domain
+  // that mailbox saw. The rest of the query chains onto its result exactly as onto the table.
+  const byMailbox = query.source?.startsWith("mb:") ? query.source.slice(3) : null;
+  // (The row count is asked for on the rpc call itself; a select() after rpc() can't take it.)
+  let q = (byMailbox
+    ? svc
+        .rpc("data_records_seen_in_mailbox", { p_org: org, p_object: object.id, p_mailbox: byMailbox }, { count: "exact" })
+        .select(RECORD_COLUMNS)
+    : svc.from("data_records").select(RECORD_COLUMNS, { count: "exact" })
+  )
     .eq("org_owner_id", org)
     .eq("object_id", object.id)
     .is("deleted_at", null);
 
   if (query.ids) q = q.in("id", query.ids);
-  if (query.source) q = q.eq(query.source === "common" ? "has_common_source" : "has_byom_source", true);
+  if (query.source && !byMailbox) q = q.eq(query.source === "common" ? "has_common_source" : "has_byom_source", true);
 
   // Each word narrows the result; a word matches the name or any text-like field.
   const searchable = attrs.filter((a) => !a.archived_at && SEARCHABLE_TYPES.has(a.type)).map((a) => a.slug).slice(0, 8);

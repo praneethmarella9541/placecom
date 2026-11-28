@@ -42,7 +42,7 @@ export async function PUT(request: Request, props: Params) {
 
   const incoming = body.steps ?? [];
   if (incoming.length === 0) {
-    return NextResponse.json({ error: "A sequence needs at least one step" }, { status: 400 });
+    return NextResponse.json({ error: "A scheduled send needs at least one step" }, { status: 400 });
   }
   if (incoming.some((s) => s.kind !== "email" && s.kind !== "wait")) {
     return NextResponse.json({ error: "Unknown step type" }, { status: 400 });
@@ -51,7 +51,7 @@ export async function PUT(request: Request, props: Params) {
   // planNextEmailStep already accumulates waits before an email, so the only
   // real rule is that the sequence has an email in it somewhere.
   if (!incoming.some((s) => s.kind === "email")) {
-    return NextResponse.json({ error: "A sequence needs at least one email" }, { status: 400 });
+    return NextResponse.json({ error: "A scheduled send needs at least one email" }, { status: 400 });
   }
 
   const { data: existingRows } = await ctx.svc

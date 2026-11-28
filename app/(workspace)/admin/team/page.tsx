@@ -10,7 +10,9 @@ import { MAILBOX_ACCESS_LABELS } from "@/lib/mailbox-context-shared";
 import { PasswordInput } from "@/components/PasswordInput";
 import { GmailAvatar } from "@/components/GmailAvatar";
 import { AdminGroupsPanel, type TeamGroup } from "@/components/AdminGroupsPanel";
-import { AdminMailboxAccessPanel } from "@/components/AdminMailboxAccessPanel";
+import { AdminInviteTeamPanel } from "@/components/AdminInviteTeamPanel";
+import { AccessGroupHelp } from "@/components/AccessGroupHelp";
+import { MailboxAccessSelect, type MailboxAccessChoice } from "@/components/MailboxAccessSelect";
 import { hiddenFeatureSet } from "@/lib/module-visibility";
 import { AdminToast, toastVariantForMessage, type AdminToastState } from "@/components/AdminToast";
 import {
@@ -55,11 +57,14 @@ export default function AdminTeamPage() {
   const [newDisplayUsername, setNewDisplayUsername] = useState("");
   const [newJobTitle, setNewJobTitle] = useState("");
   const [newGroupId, setNewGroupId] = useState("");
+  const [newAccess, setNewAccess] = useState<MailboxAccessChoice>("default");
+  // The edit form's pick for the open member; null until they change it.
+  const [accessDraft, setAccessDraft] = useState<MailboxAccessChoice | null>(null);
   const [groups, setGroups] = useState<TeamGroup[]>(boot.groups);
   const [toast, setToast] = useState<AdminToastState>(null);
   const [busy, setBusy] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
-  const [tab, setTab] = useState<"members" | "groups" | "mailboxes">("members");
+  const [tab, setTab] = useState<"members" | "groups" | "invite">("members");
   // BYOM's tab exists only while the module is on in /configs.
   const showMailboxAccess = Boolean(me) && !hiddenFeatureSet(me).has("byom");
   const [activePill, setActivePill] = useState(ALL_PILL);
@@ -143,6 +148,7 @@ export default function AdminTeamPage() {
   /** Closing without saving drops the in-place edits by restoring the last saved snapshot. */
   function closeEdit() {
     setEditingId(null);
+    setAccessDraft(null);
     const cached = getAdminTeamPrefetchCache();
     if (cached) applySnapshot(cached);
     else void revalidate({ silent: true });
@@ -222,6 +228,20 @@ export default function AdminTeamPage() {
     void revalidate({ silent: Boolean(cached) });
   }, [applySnapshot, revalidate]);
 
+  /** Sets (or, with "default", clears) one member's access to the common mailbox. */
+  async function putMailboxAccess(userId: string, choice: MailboxAccessChoice): Promise<boolean> {
+    try {
+      const res = await fetch("/api/admin/mailbox-access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, access: choice === "default" ? null : choice }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
   async function createStaff() {
     setBusy(true);
     try {
@@ -242,10 +262,17 @@ export default function AdminTeamPage() {
         error?: string;
         ok?: boolean;
         email?: string;
+        userId?: string;
       };
       if (!res.ok) {
         showToast(j.error || "Request failed", "error");
         return;
+      }
+      // The account exists now, so its common-mailbox access can be set. A failure here leaves a
+      // working account on the default access, which the edit form can change.
+      if (showMailboxAccess && newAccess !== "default" && j.userId) {
+        const ok = await putMailboxAccess(j.userId, newAccess);
+        if (!ok) showToast("Account created, but its mailbox access could not be saved. Set it by editing the member.", "error");
       }
       showToast(
         `Account created for ${j.email ?? email.trim()}. They can sign in on the home page with this email and password.`,
@@ -256,6 +283,7 @@ export default function AdminTeamPage() {
       setNewDisplayUsername("");
       setNewJobTitle("");
       setNewGroupId("");
+      setNewAccess("default");
       setNewMobilePhone("");
       setNewExotelNumber("");
       setAddOpen(false);
@@ -292,8 +320,15 @@ export default function AdminTeamPage() {
         showToast(j.error || "Failed to update member permissions.", "error");
         return;
       }
-      showToast("Member updated.", "success");
+      let accessSaved = true;
+      const before: MailboxAccessChoice = member.commonAccessExplicit ? (member.commonAccess ?? "default") : "default";
+      if (showMailboxAccess && accessDraft !== null && accessDraft !== before) {
+        accessSaved = await putMailboxAccess(member.id, accessDraft);
+      }
+      if (accessSaved) showToast("Member updated.", "success");
+      else showToast("Member updated, but the mailbox access could not be saved.", "error");
       setEditingId(null);
+      setAccessDraft(null);
       clearAnalyticsPrefetch();
       void revalidate({ silent: true });
     } catch {
@@ -363,13 +398,13 @@ export default function AdminTeamPage() {
       <div
         role="tablist"
         aria-label="Team sections"
-        className={`flex gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-offset)] p-1 ${showMailboxAccess ? "max-w-xl" : "max-w-md"}`}
+        className="flex max-w-xl gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-offset)] p-1"
       >
         {(
           [
             ["members", "Members", members.length],
             ["groups", "Access groups", groups.length],
-            ...(showMailboxAccess ? ([["mailboxes", "Mailbox access", null]] as const) : []),
+            ["invite", "Invite team", null],
           ] as const
         ).map(([key, label, count]) => (
           <button
@@ -498,8 +533,8 @@ export default function AdminTeamPage() {
           </div>
         )}
       </div>
-      ) : tab === "mailboxes" && showMailboxAccess ? (
-      <AdminMailboxAccessPanel onToast={showToast} onChanged={() => revalidate({ silent: true })} />
+      ) : tab === "invite" ? (
+      <AdminInviteTeamPanel groups={groups} manageableFeatures={manageableFeatures} showMailboxAccess={showMailboxAccess} onToast={showToast} />
       ) : (
       <AdminGroupsPanel
         groups={groups}
@@ -615,7 +650,17 @@ export default function AdminTeamPage() {
                         </option>
                       ))}
                     </select>
+                    <AccessGroupHelp group={groups.find((g) => g.id === editingMember.groupId)} manageable={manageableFeatures} />
                   </div>
+
+                  {showMailboxAccess && editingMember.commonAccess !== undefined && (
+                    <MailboxAccessSelect
+                      testId="team-edit-mailbox-access"
+                      value={accessDraft ?? (editingMember.commonAccessExplicit ? editingMember.commonAccess : "default")}
+                      onChange={setAccessDraft}
+                      hasOwnMailbox={Boolean(editingMember.ownMailbox)}
+                    />
+                  )}
 
                   {!allowedFeatures && (
                     <>
@@ -826,6 +871,17 @@ export default function AdminTeamPage() {
                     </option>
                   ))}
                 </select>
+                <AccessGroupHelp group={groups.find((g) => g.id === newGroupId)} manageable={manageableFeatures} />
+                {showMailboxAccess && (
+                  <div className="mt-2">
+                    <MailboxAccessSelect
+                      testId="team-new-mailbox-access"
+                      value={newAccess}
+                      onChange={setNewAccess}
+                      hasOwnMailbox={false}
+                    />
+                  </div>
+                )}
                 {!allowedFeatures && (
                   <>
                     <label className="mt-2 block text-xs font-medium text-zinc-600 dark:text-zinc-400">

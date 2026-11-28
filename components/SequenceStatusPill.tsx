@@ -51,7 +51,7 @@ export function EnrollmentStatusPill({
     return (
       <span
         className={cn(BASE, "bg-amber-500/10 text-amber-600 dark:text-amber-400")}
-        title="The sequence is disabled — this recipient resumes here once you enable it."
+        title="The scheduled send is disabled — this recipient resumes here once you enable it."
       >
         On hold
       </span>

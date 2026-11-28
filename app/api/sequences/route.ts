@@ -8,6 +8,7 @@ import {
   scopeToMailbox,
   sequenceMailboxColumn,
 } from "@/lib/sequence-server";
+import { displayNames } from "@/lib/campaign-access";
 import type { SequenceListItem, SequenceStatus } from "@/lib/sequence-types";
 import { emptyEnrollmentCounts } from "@/lib/sequence-types";
 
@@ -109,6 +110,11 @@ export async function GET(request: Request) {
     emailStepCounts.set(row.sequence_id, (emailStepCounts.get(row.sequence_id) ?? 0) + 1);
   }
 
+  // Creator names, so an admin looking at the whole team's list can tell whose is whose.
+  const creatorNames = ctx.isAdmin
+    ? await displayNames(ctx.svc, Array.from(new Set(rows.map((r) => r.created_by).filter((v): v is string => !!v))))
+    : new Map<string, string>();
+
   const sequences: SequenceListItem[] = rows.map((row) => {
     const bucket = counts.get(row.id) ?? emptyEnrollmentCounts();
     const recipientCount = Object.entries(bucket)
@@ -127,6 +133,12 @@ export async function GET(request: Request) {
       emailStepCount: emailStepCounts.get(row.id) ?? 0,
       recipientCount,
       counts: bucket,
+      ...(ctx.isAdmin
+        ? {
+            createdByMe: row.created_by === ctx.userId,
+            createdByName: row.created_by ? creatorNames.get(row.created_by) ?? "Teammate" : null,
+          }
+        : {}),
     };
   });
 
@@ -167,7 +179,7 @@ export async function POST(request: Request) {
     .single();
 
   if (error || !data) {
-    return NextResponse.json({ error: dbErrorMessage(error, "Could not create sequence") }, { status: 500 });
+    return NextResponse.json({ error: dbErrorMessage(error, "Could not create scheduled send") }, { status: 500 });
   }
 
   const { error: stepError } = await ctx.svc.from("sequence_steps").insert({

@@ -27,7 +27,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "The Nucleus",
   description:
-    "Mail, sequences, CRM, calendar, and Drive in one workspace.",
+    "Mail, scheduled sends, CRM, calendar, and Drive in one workspace.",
   icons: {
     icon: "/favicon.png",
   },

@@ -468,5 +468,5 @@ async function loadByomFacts(svc: ReturnType<typeof createServiceSupabase>, admi
 function byomFieldsFor(facts: ByomFacts, userId: string) {
   const ownMailbox = facts.own.get(userId) ?? null;
   const commonAccess: MailboxAccessLevel = facts.grants.get(userId) ?? (ownMailbox ? "none" : "full");
-  return { ownMailbox, commonAccess };
+  return { ownMailbox, commonAccess, commonAccessExplicit: facts.grants.has(userId) };
 }

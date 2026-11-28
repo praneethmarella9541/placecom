@@ -2,8 +2,8 @@
 
 import { Suspense } from "react";
 import { useParams } from "next/navigation";
+import { ScheduledDetailSkeleton } from "@/components/ScheduledDetailSkeleton";
 import { SequenceEditor } from "@/components/SequenceEditor";
-import { titleCase } from "@/lib/title-case";
 
 function SequencePageInner() {
   const params = useParams();
@@ -16,11 +16,7 @@ export default function SequenceDetailPage() {
   // SequenceEditor reads ?tab= via useSearchParams, which requires a Suspense boundary.
   return (
     <Suspense
-      fallback={
-        <div className="py-12 text-center text-[13px] text-[var(--color-text-faint)]">
-          {titleCase("Loading sequence…")}
-        </div>
-      }
+      fallback={<ScheduledDetailSkeleton />}
     >
       <SequencePageInner />
     </Suspense>

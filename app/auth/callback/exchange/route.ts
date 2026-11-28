@@ -11,6 +11,7 @@ import { encryptToken } from "@/lib/token-crypto";
 import { safeNextPath } from "@/lib/safe-redirect";
 import { sessionCookieOptions } from "@/lib/auth-cookies";
 import { BYOM_CONNECT_COOKIE, attachIndividualMailbox } from "@/lib/byom-onboarding";
+import { acceptPendingInvite } from "@/lib/team-invites";
 
 const MSG_MAX = 450;
 
@@ -129,6 +130,14 @@ export async function GET(request: Request) {
       }
     } catch {
       console.error("[auth/callback/exchange] Failed to persist Google mailbox credentials");
+    }
+
+    // An invite waiting for this address (Team → Invite team): signing in with Google proves the
+    // address is theirs, so they join the inviting admin's team now. Independent of BYOM.
+    try {
+      await acceptPendingInvite(createServiceSupabase(), { userId: session.user.id, email: session.user.email ?? null });
+    } catch (e) {
+      console.error("[auth/callback/exchange] accepting invite failed", e);
     }
 
     // Bring Your Own Mailbox: join an org by email domain, or connect/reconnect

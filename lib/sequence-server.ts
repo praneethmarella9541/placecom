@@ -427,7 +427,7 @@ export async function loadOwnedSequence(
 }
 
 export function notFound() {
-  return NextResponse.json({ error: "Sequence not found" }, { status: 404 });
+  return NextResponse.json({ error: "Scheduled send not found" }, { status: 404 });
 }
 
 export function windowFromSequenceRow(sequence: {

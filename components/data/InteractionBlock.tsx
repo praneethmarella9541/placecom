@@ -3,8 +3,10 @@
 import { useEffect, useState } from "react";
 import { dataApi } from "@/lib/data-model/client";
 import { useModuleVisibility } from "@/lib/module-visibility";
+import { useMailboxSourceLabels } from "@/lib/mailbox-source-labels";
+import { SimpleDropdown, type DropdownOption } from "@/components/SimpleDropdown";
 
-type Source = "all" | "common" | "byom" | "mine";
+type Source = string;
 type Info = {
   available: boolean;
   contacts?: number;
@@ -18,12 +20,6 @@ type Info = {
   as_of?: string | null;
 };
 
-const SOURCE_LABEL: Record<Source, string> = {
-  all: "All mailboxes",
-  common: "Common mailbox",
-  byom: "BYOM mailboxes",
-  mine: "My mailbox",
-};
 
 /**
  * Read-only figures from mail: last interaction, connection strength, volume. Computed, never
@@ -32,6 +28,15 @@ const SOURCE_LABEL: Record<Source, string> = {
  */
 export function InteractionBlock({ recordId, isCompany }: { recordId: string; isCompany: boolean }) {
   const byomVisible = useModuleVisibility().isVisible("byom");
+  const names = useMailboxSourceLabels();
+  // The same two-line rows as the Source filter on the lists: name above, address below.
+  const optionFor = (s: Source): DropdownOption<string> => {
+    if (s === "all") return { value: s, label: "All mailboxes" };
+    if (s === "common") return { value: s, ...names.commonParts };
+    const hit = names.individual.find((o) => o.value === s);
+    return hit ? { ...hit } : { value: s, label: "Mailbox" };
+  };
+  const sourceLabel = (s: Source) => (s === "all" ? "All mailboxes" : names.labelFor(s) ?? "Mailbox");
   const [source, setSource] = useState<Source>("all");
   const [info, setInfo] = useState<Info | null>(null);
   const [loading, setLoading] = useState(false);
@@ -71,21 +76,18 @@ export function InteractionBlock({ recordId, isCompany }: { recordId: string; is
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-[11.5px] font-semibold uppercase tracking-wide text-[var(--color-text-faint)]">From mail</h3>
         {options && (
-          <select
-            aria-label="Show mail figures for"
+          <SimpleDropdown
+            label="Source"
             value={source}
-            onChange={(e) => setSource(e.target.value as Source)}
-            className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-[12px] font-medium text-[var(--color-text)]"
-          >
-            {options.map((o) => (
-              <option key={o} value={o}>{SOURCE_LABEL[o]}</option>
-            ))}
-          </select>
+            options={options.map((o) => optionFor(o))}
+            onChange={setSource}
+            align="right"
+          />
         )}
       </div>
       {empty ? (
         <p className="text-[13px] text-[var(--color-text-muted)]">
-          {source === "mine" ? "You haven't had mail with them in your own mailbox." : `No mail with them in ${SOURCE_LABEL[source].toLowerCase()}.`}
+          {source === "mine" ? "You haven't had mail with them in your own mailbox." : `No mail with them in ${sourceLabel(source)}.`}
         </p>
       ) : (
         <dl className={`space-y-1 text-[13px] ${loading ? "opacity-60" : ""}`}>

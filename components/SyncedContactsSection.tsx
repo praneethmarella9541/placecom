@@ -18,6 +18,7 @@ import { useCommonMailboxAccess } from "@/components/AccountSwitcher";
 import { SyncedCompanyModal } from "@/components/SyncedCompanyModal";
 import { ConnectionStrengthSettingsModal } from "@/components/ConnectionStrengthSettingsModal";
 import { SimpleDropdown, type DropdownOption } from "@/components/SimpleDropdown";
+import { useMailboxSourceLabels } from "@/lib/mailbox-source-labels";
 import { ShowMoreRow, useBucketLimit } from "@/components/BucketRowLimit";
 import {
   getSyncedContactsCache,
@@ -48,12 +49,7 @@ type ViewMode = "people" | "companies";
  * BYOM: which mailboxes a contact came from. Contacts are one deduplicated, org-wide book — this
  * only narrows what is shown, so "All" lists every unique contact exactly once.
  */
-type SourceFilter = "all" | "common" | "byom";
-const SOURCE_OPTIONS: DropdownOption<SourceFilter>[] = [
-  { value: "all", label: "All contacts" },
-  { value: "common", label: "Common mailbox contacts" },
-  { value: "byom", label: "BYOM contacts" },
-];
+type SourceFilter = string;
 
 function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -204,6 +200,7 @@ export function SyncedContactsSection({
     const q = search.trim().toLowerCase();
     let rows = contacts;
     if (sourceFilter === "common") rows = rows.filter((c) => c.sources?.common);
+    else if (sourceFilter.startsWith("mb:")) rows = rows.filter((c) => c.sources?.mailboxIds?.includes(sourceFilter.slice(3)));
     else if (sourceFilter === "byom") rows = rows.filter((c) => c.sources && (c.sources.mine || c.sources.others));
     if (strengthFilter !== "all") {
       rows = rows.filter((c) => (c.connection_strength ?? "No communication") === strengthFilter);
@@ -220,6 +217,12 @@ export function SyncedContactsSection({
   }, [contacts, search, strengthFilter, sourceFilter]);
 
   // Present only while the BYOM module is on (the API omits `sources` otherwise).
+  const mailboxLabels = useMailboxSourceLabels();
+  const sourceOptions: DropdownOption<SourceFilter>[] = [
+    { value: "all", label: "All contacts" },
+    { value: "common", ...mailboxLabels.commonParts },
+    ...mailboxLabels.individual,
+  ];
   const hasSources = useMemo(
     () => contacts.some((c) => c.sources) || companies.some((c) => c.sources),
     [contacts, companies]
@@ -242,6 +245,7 @@ export function SyncedContactsSection({
     const q = search.trim().toLowerCase();
     let rows = companies;
     if (sourceFilter === "common") rows = rows.filter((c) => c.sources?.common);
+    else if (sourceFilter.startsWith("mb:")) rows = rows.filter((c) => c.sources?.mailboxIds?.includes(sourceFilter.slice(3)));
     else if (sourceFilter === "byom") rows = rows.filter((c) => c.sources?.byom);
     if (strengthFilter !== "all") {
       rows = rows.filter((c) => c.bestConnectionStrength === strengthFilter);
@@ -396,7 +400,7 @@ export function SyncedContactsSection({
             <SimpleDropdown
               label="Source"
               value={sourceFilter}
-              options={SOURCE_OPTIONS}
+              options={sourceOptions}
               onChange={setSourceFilter}
             />
           )}

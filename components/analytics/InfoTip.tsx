@@ -5,7 +5,7 @@ import { Info } from "lucide-react";
 
 /** What each analytics number means — one line per card, shown from its info icon. */
 export const METRIC_HELP = {
-  sent: "Every email your team sent in this range: new emails, replies and sequence emails.",
+  sent: "Every email your team sent in this range: new emails, replies and scheduled emails.",
   opened: "Emails sent in this range that the recipient opened.",
   responded: "Replies recipients sent back in this range.",
   bounced: "Addresses your emails in this range couldn't be delivered to.",

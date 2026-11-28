@@ -790,7 +790,7 @@ export async function runSequencesCron(
 
       // One token resolve per mailbox, not per enrollment.
       const token = senderId.startsWith("disconnected:")
-        ? ({ ok: false, message: "This sequence's mailbox was disconnected." } as const)
+        ? ({ ok: false, message: "This scheduled send's mailbox was disconnected." } as const)
         : await getMailboxAccessTokenForOwner(senderId);
       if (!token.ok) {
         for (const enrollment of enrollments) {

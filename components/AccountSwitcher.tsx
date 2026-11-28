@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { Check, ChevronDown, Inbox, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useMeMailbox } from "@/lib/use-me-mailbox";
@@ -9,6 +10,7 @@ import { clearClientData } from "@/lib/clear-client-data";
 import {
   MAILBOX_ACCESS_LABELS,
   mailboxAllows,
+  pathAfterMailboxSwitch,
   type GrantedMailboxAccess,
   type MailboxAction,
   type MailboxOption,
@@ -31,6 +33,7 @@ function optionLabel(option: Pick<MailboxOption, "type">): string {
 
 export function AccountSwitcher({ compact = false }: { compact?: boolean }) {
   const { me } = useMeMailbox();
+  const pathname = usePathname() ?? "/inbox";
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -75,8 +78,10 @@ export function AccountSwitcher({ compact = false }: { compact?: boolean }) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(body.error || "Couldn't switch mailbox.");
       }
+      const switched = (await res.json().catch(() => ({}))) as { access?: GrantedMailboxAccess };
       clearClientData();
-      window.location.assign("/inbox");
+      // Stay on the page they were using when the new mailbox allows it, else the inbox.
+      window.location.assign(pathAfterMailboxSwitch(pathname, switched.access ?? "full"));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't switch mailbox.");
       setSwitching(null);

@@ -1,7 +1,7 @@
-/** Skeleton for a sequence detail page — header, tab bar, step cards. */
-export default function SequenceDetailLoading() {
+/** Placeholder for a scheduled send's detail page while it loads — header, tab bar, step cards. */
+export function ScheduledDetailSkeleton() {
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="mx-auto max-w-5xl space-y-6" aria-busy="true" aria-label="Loading scheduled send">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="skeleton-shimmer h-7 w-56 rounded" />

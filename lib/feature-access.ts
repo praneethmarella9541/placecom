@@ -95,7 +95,7 @@ export function pathToFeature(pathname: string): FeatureKey | null {
   if (pathname === "/data" || pathname.startsWith("/data/")) return "dataModel";
   if (pathname === "/workflows" || pathname.startsWith("/workflows/")) return "workflows";
   if (pathname.startsWith("/calendar")) return "calendar";
-  if (pathname.startsWith("/sequences")) return "sequences";
+  if (pathname.startsWith("/scheduled") || pathname.startsWith("/sequences")) return "sequences";
   if (pathname.startsWith("/sms")) return "sms";
   if (pathname.startsWith("/contacts")) return "contacts";
   if (pathname.startsWith("/whatsapp")) return "whatsapp";
@@ -215,7 +215,7 @@ export function firstAccessibleWorkspacePath(restricted: FeatureKey[]): string {
   // actually see in the nav.
   const candidates = [
     "/inbox",
-    "/sequences",
+    "/scheduled",
     "/campaigns",
     "/contacts",
     "/crm",

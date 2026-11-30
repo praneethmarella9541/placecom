@@ -4,6 +4,8 @@ import { cookies } from "next/headers";
 import { createServiceSupabase } from "@/lib/supabase-service";
 import {
   ADMIN_USES_GOOGLE_MESSAGE,
+  GOOGLE_ACCOUNT_USES_GOOGLE_MESSAGE,
+  isGoogleSignInAccount,
   MUST_SET_PASSWORD_KEY,
   SET_PASSWORD_PATH,
 } from "@/lib/password-setup";
@@ -166,7 +168,7 @@ export async function GET(request: Request) {
   // The only email link the login page sends is "Forgot password?" — for team
   // members. Coming out of this exchange, an emailed-link session has to choose a
   // new password before it can use anything else (flagged here, enforced in
-  // middleware.ts); an admin can't sign in this way at all. If the account can't
+  // middleware.ts); an admin, or an account created with Google, can't sign in this way at all. If the account can't
   // be checked or flagged, fail closed rather than let the session into the app.
   if (session && signedInViaEmailLink(session)) {
     const refuse = async (message: string) => {
@@ -181,6 +183,7 @@ export async function GET(request: Request) {
         .eq("id", session.user.id)
         .maybeSingle();
       if (profile?.role === "admin") return await refuse(ADMIN_USES_GOOGLE_MESSAGE);
+      if (isGoogleSignInAccount(session.user)) return await refuse(GOOGLE_ACCOUNT_USES_GOOGLE_MESSAGE);
 
       const { error: flagErr } = await svc.auth.admin.updateUserById(session.user.id, {
         app_metadata: { [MUST_SET_PASSWORD_KEY]: true },

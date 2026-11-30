@@ -515,7 +515,7 @@ export default function AdminAnalyticsPage() {
           <div className="border-t border-[var(--color-border)] px-6 py-12 text-center">
             <p className="text-[14px] font-semibold text-[var(--color-text)]">{titleCase("No team members yet")}</p>
             <p className="mt-1 text-[13px] text-[var(--color-text-muted)]">
-              Add staff on the Team page and their usage will show up here.
+              Invite your team from the Team page and their usage will show up here.
             </p>
             <Link href="/admin/team" className="btn-secondary mt-4 px-4">
               {titleCase("Go to team")}

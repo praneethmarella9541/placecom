@@ -1,6 +1,7 @@
 import { dbErrorMessage } from "@/lib/api-error";
 import { NextResponse } from "next/server";
 import { checkPasswordPolicy } from "@/lib/password-policy";
+import { isGoogleSignInAccount } from "@/lib/password-setup";
 import { createServiceSupabase } from "@/lib/supabase-service";
 import { assertAdminUserId } from "@/lib/admin-auth";
 import { normalizeRestrictedFeatures } from "@/lib/feature-access";
@@ -109,10 +110,12 @@ export async function GET(request: Request) {
   if (error) return NextResponse.json({ error: dbErrorMessage(error) }, { status: 500 });
 
   const emailById = new Map<string, string | null>();
+  const googleSignInIds = new Set<string>();
   try {
     const users = await svc.auth.admin.listUsers({ page: 1, perPage: 1000 });
     for (const u of users.data.users ?? []) {
       emailById.set(u.id, u.email ?? null);
+      if (isGoogleSignInAccount(u)) googleSignInIds.add(u.id);
     }
   } catch {
     // Non-fatal: still return members without email if auth admin listing is unavailable.
@@ -152,6 +155,7 @@ export async function GET(request: Request) {
       return {
         id,
         email: emailById.get(id) ?? null,
+        googleSignIn: googleSignInIds.has(id),
         role: row.role as string,
         displayUsername: (row.display_username as string | null) ?? null,
         jobTitle: (row.job_title as string | null) ?? null,
@@ -222,6 +226,20 @@ export async function PATCH(request: Request) {
     .maybeSingle();
   if (existsErr) return NextResponse.json({ error: dbErrorMessage(existsErr) }, { status: 500 });
   if (!existing) return NextResponse.json({ error: "Team member not found." }, { status: 404 });
+
+  // Checked before anything is written, so a refused request changes nothing.
+  if (nextPassword) {
+    const { data: target, error: targetErr } = await svc.auth.admin.getUserById(userId);
+    if (targetErr || !target?.user) {
+      return NextResponse.json({ error: "Couldn't check how this member signs in. Try again." }, { status: 500 });
+    }
+    if (isGoogleSignInAccount(target.user)) {
+      return NextResponse.json(
+        { error: "This member signs in with Google, so a password can't be set for them." },
+        { status: 400 },
+      );
+    }
+  }
 
   const role =
     body.role === "committee" || body.role === "staff"

@@ -305,7 +305,9 @@ export function SyncedContactsSection({
   return (
     // No heading or top border of its own: the caller (ContactDirectory) now
     // renders this inside a collapsible card that supplies both.
-    <div className="space-y-4 pt-4">
+    // The minimum height leaves room under the filters for an open dropdown: that card clips
+    // overflow, so with few or no contacts the list of sources would be cut off.
+    <div className="min-h-[34rem] space-y-4 pt-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p

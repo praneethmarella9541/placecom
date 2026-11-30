@@ -11,6 +11,8 @@ import type { MailboxAccessLevel } from "@/lib/mailbox-context-shared";
 export type AdminTeamMember = {
   id: string;
   email: string | null;
+  /** Created by Google sign-in: there is no platform password to set. */
+  googleSignIn?: boolean;
   displayUsername: string | null;
   jobTitle: string | null;
   bio: string | null;

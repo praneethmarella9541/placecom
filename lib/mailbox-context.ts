@@ -4,14 +4,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { isModuleEnabled } from "@/lib/module-config";
 import { loadModuleConfig } from "@/lib/module-config-store";
 import {
-  MAILBOX_COOKIE,
-  MAILBOX_HEADER,
   isMailboxAccessLevel,
+  requestedMailboxId,
   type GrantedMailboxAccess,
   type MailboxAccessLevel,
   type MailboxOption,
   type MailboxType,
 } from "@/lib/mailbox-context-shared";
+
+export { requestedMailboxId };
 
 /**
  * Which Gmail account a request works in, and what the caller may do there.
@@ -23,7 +24,7 @@ import {
  * the same id, so every existing caller sees no change.
  *
  * The access rule is the one in the 0084 migration header — keep the two in
- * sync. With the `byom` module off (or 0084 not applied) this returns the
+ * sync (and lib/own-mailbox.ts, which middleware uses). With the `byom` module off (or 0084 not applied) this returns the
  * legacy answer for everyone: the common mailbox, full access.
  */
 
@@ -56,19 +57,6 @@ type MailboxRow = {
   gmail_address: string | null;
   status: string;
 };
-
-/** The mailbox id the caller asked for: the mobile header first, then the web cookie. */
-export function requestedMailboxId(request: Request | null | undefined): string | null {
-  if (!request) return null;
-  const header = request.headers.get(MAILBOX_HEADER)?.trim();
-  if (header) return header;
-  const cookie = request.headers.get("cookie") ?? "";
-  for (const part of cookie.split(";")) {
-    const [name, ...rest] = part.trim().split("=");
-    if (name === MAILBOX_COOKIE) return decodeURIComponent(rest.join("=")).trim() || null;
-  }
-  return null;
-}
 
 function legacy(orgOwnerId: string, migrated: boolean): ResolvedMailbox {
   return {
@@ -176,7 +164,7 @@ export function isResolveMailboxError(value: unknown): value is ResolveMailboxEr
   return Boolean(value && typeof value === "object" && "error" in value);
 }
 
-async function ensureCommonMailbox(svc: SupabaseClient, orgOwnerId: string): Promise<MailboxRow | null> {
+export async function ensureCommonMailbox(svc: SupabaseClient, orgOwnerId: string): Promise<MailboxRow | null> {
   const { data: cred } = await svc
     .from("google_mailbox_credentials")
     .select("gmail_address")

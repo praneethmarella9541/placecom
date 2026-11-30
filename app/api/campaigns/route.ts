@@ -20,7 +20,7 @@ export type CampaignListItem = {
  *
  * A "campaign" isn't its own table — it's just the shared campaign_id every
  * recipient of one Send click gets stamped with (see app/api/gmail/send).
- * A person sees their own; an admin sees every campaign the team sent from the common mailbox
+ * A person sees their own (in their own mailbox, only what was sent from it); an admin sees every campaign the team sent from the common mailbox
  * (staff's individual BYOM mailboxes stay private to them). Rolling email_tracking up by that id is enough to list them; the per-
  * campaign report (replied/bounced) lives in [campaignId]/route.ts since that
  * needs a live Gmail check, not just a read.
@@ -29,7 +29,7 @@ export async function GET(request: Request) {
   const { supabase, user } = await getUserOr401(request);
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const scope = await resolveCampaignScope(user.id);
+  const scope = await resolveCampaignScope(user.id, request);
   let query = (scope.service ?? supabase)
     .from("email_tracking")
     .select("campaign_id, campaign_name, sent_at, opened, to_address, user_id")
@@ -41,6 +41,7 @@ export async function GET(request: Request) {
       .or(`user_id.eq.${user.id},mailbox_id.is.null`);
   } else {
     query = query.eq("user_id", user.id);
+    if (scope.ownMailboxId) query = query.eq("mailbox_id", scope.ownMailboxId);
   }
   const { data, error } = await query.order("sent_at", { ascending: false });
 

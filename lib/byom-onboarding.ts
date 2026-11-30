@@ -20,6 +20,8 @@ import { signupOrgForEmail } from "@/lib/byom-signup-domains";
  *  - Already on a team (a staff member who signs in with a password today),
  *    and they asked to connect their mailbox from Settings → becomes theirs.
  *    Without that request, signing in with Google changes nothing for them.
+ *  - Joined by accepting a team invite in this same sign-in → connected too
+ *    (the caller passes connectRequested), so they have both mailboxes.
  *  - Anyone else → nothing; a stranger still lands on /no-access.
  *
  * Admins are left alone: their Gmail is the common mailbox.

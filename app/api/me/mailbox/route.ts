@@ -4,7 +4,7 @@ import type { MeMailboxResponse } from "@/lib/me-mailbox-types";
 import { createServerSupabaseClient } from "@/lib/supabase-server";
 import { createServiceSupabase } from "@/lib/supabase-service";
 import { isMailboxMigrationNotApplied } from "@/lib/supabase-mailbox-migration";
-import { mergeRestrictedFeatures } from "@/lib/profile-access";
+import { mergeRestrictedFeatures, restrictionsForMailbox } from "@/lib/profile-access";
 import { getAuthedRequest } from "@/lib/api-auth";
 import { isConfigsEmailAllowed } from "@/lib/configs-access";
 import { disabledFeaturesFromConfig } from "@/lib/module-config";
@@ -160,13 +160,17 @@ export async function GET(request: Request) {
     sessionEmail: user.email ?? null,
     displayUsername: (profile.display_username as string | null) ?? null,
     role,
-    restrictedFeatures: mergeRestrictedFeatures(
-      {
-        role,
-        restricted_features: profile.restricted_features,
-        group_id: profile.group_id as string | null,
-      },
-      group
+    // What is hidden in the mailbox they are in now; middleware.ts enforces the same.
+    restrictedFeatures: restrictionsForMailbox(
+      mergeRestrictedFeatures(
+        {
+          role,
+          restricted_features: profile.restricted_features,
+          group_id: profile.group_id as string | null,
+        },
+        group
+      ),
+      active?.mailboxType === "individual"
     ),
     disabledModules,
     allowDelete,

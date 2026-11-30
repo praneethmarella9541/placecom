@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { commonMailboxId, isByomEnabled } from "@/lib/mailbox-context";
+import { commonMailboxId, ensureCommonMailbox, isByomEnabled } from "@/lib/mailbox-context";
 import { isMailboxAccessLevel } from "@/lib/mailbox-context-shared";
 import { invalidateMailboxTokenCache } from "@/lib/mailbox-google-token";
 import { invalidateResolvedMailboxCache } from "@/lib/mailbox-google-access";
@@ -11,8 +11,10 @@ export const INVITE_TTL_HOURS = 24;
 /**
  * Accepts the invite waiting for this address, if any: the person joins the inviting admin's team as
  * staff, and with BYOM on gets the common-mailbox access the invite carries (without a grant, a member
- * with their own mailbox would start with none). Runs after a Google sign-in, which is what proves the
- * address is theirs. Best effort — returns whether they joined; a failure just leaves them on /no-access.
+ * with their own mailbox would start with none). Their own mailbox is connected right after by the
+ * caller (attachIndividualMailbox), and the invite never limits it. Runs after a Google sign-in, which
+ * is what proves the address is theirs. Best effort — returns whether they joined; a failure just
+ * leaves them on /no-access.
  *
  * Someone already on a team, or an admin, is left alone.
  */
@@ -60,11 +62,14 @@ export async function acceptPendingInvite(
 
   try {
     if (await isByomEnabled(svc)) {
-      const commonId = await commonMailboxId(svc, orgOwnerId);
+      // An admin added after 0084 may have no common row yet. The grant has to land on one: once the
+      // member's own mailbox is connected, no grant means no common access.
+      const commonId = (await commonMailboxId(svc, orgOwnerId)) ?? (await ensureCommonMailbox(svc, orgOwnerId))?.id;
       if (commonId && isMailboxAccessLevel(invite.access_level)) {
-        await svc
+        const { error: grantErr } = await svc
           .from("user_mailbox_permissions")
           .upsert({ user_id: params.userId, mailbox_id: commonId, access_level: invite.access_level }, { onConflict: "user_id,mailbox_id" });
+        if (grantErr) console.error("[team-invites] could not grant common mailbox access", grantErr.message);
       }
     }
   } catch {

@@ -163,7 +163,7 @@ export function AdminInviteTeamPanel({ groups = [], manageableFeatures = [], sho
                   </option>
                 ))}
               </select>
-              <AccessGroupHelp group={groups.find((g) => g.id === groupId)} manageable={manageableFeatures} />
+              <AccessGroupHelp group={groups.find((g) => g.id === groupId)} manageable={manageableFeatures} ownMailboxes={showMailboxAccess} />
             </div>
           </div>
           <button

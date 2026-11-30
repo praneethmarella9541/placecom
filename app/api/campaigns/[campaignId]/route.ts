@@ -88,12 +88,13 @@ async function loadFlow(campaignId: string, scope: CampaignScope, hasRows: boole
   } catch {
     return null;
   }
-  const { data: seq } = await svc
+  let seqQuery = svc
     .from("sequences")
     .select("id, status, created_by")
     .eq("id", campaignId)
-    .eq("origin", "scheduled")
-    .maybeSingle();
+    .eq("origin", "scheduled");
+  if (scope.ownMailboxId) seqQuery = seqQuery.eq("mailbox_id", scope.ownMailboxId);
+  const { data: seq } = await seqQuery.maybeSingle();
   if (!seq) return null;
   const createdBy = (seq as { created_by: string | null }).created_by;
   if (!hasRows && !(createdBy === scope.userId || (scope.isAdmin && (createdBy === null || scope.userIds.includes(createdBy))))) return null;
@@ -149,6 +150,7 @@ async function fetchTrackingRows(
   query = scope.isAdmin
     ? query.in("user_id", scope.userIds).or(`user_id.eq.${scope.userId},mailbox_id.is.null`)
     : query.eq("user_id", scope.userId);
+  if (scope.ownMailboxId) query = query.eq("mailbox_id", scope.ownMailboxId);
   const { data } = await query;
   return (data as TrackingRow[] | null) ?? null;
 }
@@ -251,7 +253,7 @@ export async function GET(request: Request, props: { params: Promise<{ campaignI
   const { supabase, user } = await getUserOr401(request);
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const scope = await resolveCampaignScope(user.id);
+  const scope = await resolveCampaignScope(user.id, request);
   const rows = (await fetchTrackingRows(supabase, scope, params.campaignId)) ?? [];
   const flow = await loadFlow(params.campaignId, scope, rows.length > 0);
   // A flow that has not sent anything yet has no rows but is still a real campaign to look at.
@@ -280,7 +282,7 @@ export async function POST(request: Request, props: { params: Promise<{ campaign
   const { supabase, user } = await getUserOr401(request);
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const scope = await resolveCampaignScope(user.id);
+  const scope = await resolveCampaignScope(user.id, request);
   const rows = (await fetchTrackingRows(supabase, scope, params.campaignId)) ?? [];
   const flow = await loadFlow(params.campaignId, scope, rows.length > 0);
   if (rows.length === 0 && !flow) {

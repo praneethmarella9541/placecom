@@ -650,7 +650,7 @@ export default function AdminTeamPage() {
                         </option>
                       ))}
                     </select>
-                    <AccessGroupHelp group={groups.find((g) => g.id === editingMember.groupId)} manageable={manageableFeatures} />
+                    <AccessGroupHelp group={groups.find((g) => g.id === editingMember.groupId)} manageable={manageableFeatures} ownMailboxes={showMailboxAccess} />
                   </div>
 
                   {showMailboxAccess && editingMember.commonAccess !== undefined && (
@@ -871,7 +871,7 @@ export default function AdminTeamPage() {
                     </option>
                   ))}
                 </select>
-                <AccessGroupHelp group={groups.find((g) => g.id === newGroupId)} manageable={manageableFeatures} />
+                <AccessGroupHelp group={groups.find((g) => g.id === newGroupId)} manageable={manageableFeatures} ownMailboxes={showMailboxAccess} />
                 {showMailboxAccess && (
                   <div className="mt-2">
                     <MailboxAccessSelect

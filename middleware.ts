@@ -1,4 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
+import { createClient } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   FEATURE_KEYS,
@@ -16,7 +17,14 @@ import {
   sessionLimitsFromEnv,
   sessionSecretFromEnv,
 } from "@/lib/session-limits";
-import { mergeRestrictedFeatures } from "@/lib/profile-access";
+import {
+  MAILBOX_SCOPED_FEATURES,
+  mergeRestrictedFeatures,
+  restrictionsForMailbox,
+} from "@/lib/profile-access";
+import { isInOwnMailbox } from "@/lib/own-mailbox";
+import { requestedMailboxId } from "@/lib/mailbox-context-shared";
+import { isModuleEnabled } from "@/lib/module-config";
 import {
   readMiddlewareAccessCache,
   writeMiddlewareAccessCache,
@@ -33,6 +41,19 @@ import {
   MODULE_CONFIG_STALE_COOKIE,
   loadModuleConfig,
 } from "@/lib/module-config-store";
+
+/** BYOM: whether this request is in the caller's own mailbox. False if it can't be checked. */
+async function requestIsInOwnMailbox(request: NextRequest, userId: string): Promise<boolean> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return false;
+  try {
+    const svc = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+    return await isInOwnMailbox(svc, userId, requestedMailboxId(request));
+  } catch {
+    return false;
+  }
+}
 
 /** Public legal pages — no session refresh, no feature-access checks. */
 const PUBLIC_PATHS = new Set(["/privacy", "/account-deletion", "/terms"]);
@@ -344,13 +365,21 @@ async function runMiddleware(request: NextRequest) {
     );
   }
 
-  // 3. Per-group restrictions set in Admin → Team.
+  // 3. Per-group restrictions set in Admin → Team. They govern the common mailbox: in a member's
+  // own mailbox (BYOM) the mailbox's features are never restricted. Looked up only when that could
+  // change the answer, and never cached, since switching mailbox changes it.
   if (restricted.includes(feature)) {
-    return denyFeature(
-      request,
-      blockedForRedirect(restricted),
-      "This feature is disabled by your admin for your access group."
-    );
+    const lifted =
+      MAILBOX_SCOPED_FEATURES.has(feature) &&
+      isModuleEnabled(moduleConfig, "byom") &&
+      (await requestIsInOwnMailbox(request, user.id));
+    if (!lifted) {
+      return denyFeature(
+        request,
+        blockedForRedirect(restrictionsForMailbox(restricted, false)),
+        "This feature is disabled by your admin for your access group."
+      );
+    }
   }
 
   return supabaseResponse;

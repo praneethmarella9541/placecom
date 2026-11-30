@@ -8,6 +8,19 @@ export const MAILBOX_COOKIE = "nucleus_mailbox";
 /** Same, for the mobile app (Bearer requests carry no cookies). */
 export const MAILBOX_HEADER = "x-nucleus-mailbox";
 
+/** The mailbox id the caller asked for: the mobile header first, then the web cookie. */
+export function requestedMailboxId(request: Request | null | undefined): string | null {
+  if (!request) return null;
+  const header = request.headers.get(MAILBOX_HEADER)?.trim();
+  if (header) return header;
+  const cookie = request.headers.get("cookie") ?? "";
+  for (const part of cookie.split(";")) {
+    const [name, ...rest] = part.trim().split("=");
+    if (name === MAILBOX_COOKIE) return decodeURIComponent(rest.join("=")).trim() || null;
+  }
+  return null;
+}
+
 export type MailboxType = "common" | "individual";
 /** What a staff member may do in the common mailbox. `none` only ever comes from an explicit admin row. */
 export type MailboxAccessLevel = "none" | "view" | "reply" | "full";

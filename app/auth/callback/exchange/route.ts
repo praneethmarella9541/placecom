@@ -134,14 +134,17 @@ export async function GET(request: Request) {
 
     // An invite waiting for this address (Team → Invite team): signing in with Google proves the
     // address is theirs, so they join the inviting admin's team now. Independent of BYOM.
+    let joinedByInvite = false;
     try {
-      await acceptPendingInvite(createServiceSupabase(), { userId: session.user.id, email: session.user.email ?? null });
+      joinedByInvite = await acceptPendingInvite(createServiceSupabase(), { userId: session.user.id, email: session.user.email ?? null });
     } catch (e) {
       console.error("[auth/callback/exchange] accepting invite failed", e);
     }
 
     // Bring Your Own Mailbox: join an org by email domain, or connect/reconnect
-    // this Google account as the user's own mailbox. A no-op with the module off.
+    // this Google account as the user's own mailbox. Someone who just accepted an
+    // invite gets theirs connected now, beside the common mailbox the invite grants.
+    // A no-op with the module off.
     try {
       // A connect request names the member who made it. If Google signed in someone else (a
       // Google account with a different email than the login, which Supabase treats as a new
@@ -152,7 +155,7 @@ export async function GET(request: Request) {
         await attachIndividualMailbox(createServiceSupabase(), {
           userId: session.user.id,
           email: session.user.email ?? null,
-          connectRequested: connectFor === session.user.id,
+          connectRequested: joinedByInvite || connectFor === session.user.id,
         });
       }
     } catch (e) {

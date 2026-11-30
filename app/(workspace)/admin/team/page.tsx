@@ -584,6 +584,8 @@ export default function AdminTeamPage() {
                       value={accessDraft ?? (editingMember.commonAccessExplicit ? editingMember.commonAccess : "default")}
                       onChange={setAccessDraft}
                       hasOwnMailbox={Boolean(editingMember.ownMailbox)}
+                      groupRestricted={groups.find((g) => g.id === editingMember.groupId)?.restrictedFeatures}
+                      manageable={manageableFeatures}
                     />
                   )}
 

@@ -5,6 +5,7 @@ import { createServiceSupabase } from "@/lib/supabase-service";
 import { listThreadsPage } from "@/lib/gmail-inbox";
 import { gmailAddressQuery, gmailDomainQuery } from "@/lib/gmail-address-query";
 import { isResolveMailboxError, resolveMailboxForUser } from "@/lib/mailbox-context";
+import { isCommonMailBlocked } from "@/lib/common-mail-access";
 import { resolveMailboxGoogleAccessToken } from "@/lib/mailbox-google-access";
 import type { AuthedRequest } from "@/lib/api-auth";
 import type { MailboxOption } from "@/lib/mailbox-context-shared";
@@ -40,8 +41,9 @@ export function mailKeyQuery(key: string): string {
 
 /**
  * The mailboxes this user may read mail from — their own individual mailbox and the common one
- * (if they have access to it) — regardless of which one the account switcher is on. Never another
- * member's individual mailbox: resolveMailboxForUser only ever lists the caller's own.
+ * (if they have access to it and their access group doesn't block Mail) — regardless of which one
+ * the account switcher is on. Never another member's individual mailbox: resolveMailboxForUser
+ * only ever lists the caller's own.
  */
 export async function readableMailboxes(
   svc: SupabaseClient,
@@ -56,7 +58,8 @@ export async function readableMailboxes(
     requestedId: null,
   });
   if (isResolveMailboxError(resolved)) return { ok: false, status: resolved.status, error: resolved.error };
-  return { ok: true, options: resolved.options };
+  if (!(await isCommonMailBlocked(svc, userId))) return { ok: true, options: resolved.options };
+  return { ok: true, options: resolved.options.filter((o) => o.type !== "common") };
 }
 
 export type ContactMailItem = {
@@ -232,9 +235,13 @@ export async function loadContactMail(params: {
   const readable = params.readable.filter((o): o is MailboxOption & { id: string } => Boolean(o.id));
   const warnings: ContactMailResult["warnings"] = [];
   const none: HiddenMail = { common: false, others: false };
-  if (readable.length === 0 || keys.length === 0) return { items: [], hidden: none, fromCache: true, warnings };
+  if (keys.length === 0) return { items: [], hidden: none, fromCache: true, warnings };
 
   const svc = createServiceSupabase();
+  // Nothing to read, but still say that mail exists, so the tab doesn't read as "no correspondence".
+  if (readable.length === 0) {
+    return { items: [], hidden: await hiddenMailFor(svc, orgOwnerId, new Set(), keys), fromCache: true, warnings };
+  }
   const ids = readable.map((o) => o.id);
 
   const { data: fetches } = await svc

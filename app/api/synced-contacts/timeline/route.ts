@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getUserOr401 } from "@/lib/request-auth";
 import { requireGmailAccessToken } from "@/lib/gmail-auth";
+import { requireMailReadAccess } from "@/lib/common-mail-access";
 import { listThreadsPage } from "@/lib/gmail-inbox";
 import { gmailAddressQuery } from "@/lib/gmail-address-query";
 import { searchPrimaryCalendarEvents } from "@/lib/google-calendar";
@@ -30,7 +31,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "source must be email|meeting" }, { status: 400 });
   }
 
-  const auth = await requireGmailAccessToken(request);
+  const auth = source === "email" ? await requireMailReadAccess(request) : await requireGmailAccessToken(request);
   if (!auth.ok) return NextResponse.json({ error: auth.message }, { status: auth.status });
 
   try {

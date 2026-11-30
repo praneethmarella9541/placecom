@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { withRecord } from "@/lib/data-model/route-helpers";
-import { requireGmailAccessToken } from "@/lib/gmail-auth";
+import { requireMailReadAccess } from "@/lib/common-mail-access";
 import { listThreadsPage } from "@/lib/gmail-inbox";
 import { gmailAddressQuery, gmailDomainQuery } from "@/lib/gmail-address-query";
 
@@ -32,7 +32,7 @@ export async function GET(request: Request, props: { params: Promise<{ id: strin
   }
   if (!query) return NextResponse.json({ items: [], reason: "no_address" });
 
-  const auth = await requireGmailAccessToken(request);
+  const auth = await requireMailReadAccess(request);
   if (!auth.ok) return NextResponse.json({ error: auth.message, items: [] }, { status: auth.status });
 
   try {

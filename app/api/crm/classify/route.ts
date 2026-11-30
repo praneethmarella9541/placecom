@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 
 import { getUserOr401 } from "@/lib/request-auth";
 import { resolveMailboxOwnerId } from "@/lib/team-scope";
-import { requireGmailAccessToken } from "@/lib/gmail-auth";
+import { requireMailReadAccess } from "@/lib/common-mail-access";
 import { listOrSeedStages } from "@/lib/crm-stages";
 import { DEFAULT_CRM_SETTINGS, type CrmSettings } from "@/lib/crm-settings";
 import { gatherLeadEvidence } from "@/lib/crm-evidence";
@@ -83,7 +83,7 @@ export async function POST(request: Request) {
 
   // Mail is fetched live from Gmail; without a token we still classify on
   // notes rather than failing the whole run.
-  const auth = await requireGmailAccessToken(request, { need: "read" });
+  const auth = await requireMailReadAccess(request);
   const accessToken = auth.ok ? auth.accessToken : undefined;
   const ownAddress = auth.ok ? auth.gmailAddress : undefined;
   const gmailMailboxKey = auth.ok ? auth.mailboxOwnerId : undefined;

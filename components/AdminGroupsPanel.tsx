@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { Plus } from "lucide-react";
 import { GROUP_MANAGEABLE_FEATURES, FEATURE_LABELS, type FeatureKey } from "@/lib/feature-access";
 import { titleCase } from "@/lib/title-case";
+import { MAIL_DEPENDENT_FEATURES, withDependentFeatures } from "@/lib/profile-access";
 
 export type TeamGroup = {
   id: string;
@@ -32,7 +33,7 @@ type Dialog = { mode: "add" } | { mode: "edit"; group: TeamGroup };
  * or change it.
  */
 function blockedLabel(group: TeamGroup): string {
-  const visibleBlocked = group.restrictedFeatures.filter((f) => GROUP_MANAGEABLE_FEATURES.includes(f));
+  const visibleBlocked = withDependentFeatures(group.restrictedFeatures).filter((f) => GROUP_MANAGEABLE_FEATURES.includes(f));
   return visibleBlocked.length ? `${plural(visibleBlocked.length, "module")} blocked` : titleCase("Full access");
 }
 
@@ -52,19 +53,38 @@ function FeatureChecklist({
   const manageableFeatures = allowedFeatures
     ? GROUP_MANAGEABLE_FEATURES.filter((f) => allowedFeatures.includes(f))
     : GROUP_MANAGEABLE_FEATURES;
+  const effective = withDependentFeatures(blockedFeatures);
+  // Blocked along with Mail: shown unticked and locked until Mail is allowed again.
+  const mailBlocked = blockedFeatures.includes("inbox");
+  const lockedByMail = mailBlocked ? manageableFeatures.filter((f) => MAIL_DEPENDENT_FEATURES.includes(f)) : [];
   return (
-    <div className="grid gap-2 sm:grid-cols-2">
-      {manageableFeatures.map((feature) => (
-        <label key={feature} className="flex items-center gap-2 text-[13px] text-[var(--color-text-muted)]">
-          <input
-            type="checkbox"
-            checked={!blockedFeatures.includes(feature)}
-            onChange={() => onToggle(feature)}
-            className="h-4 w-4 rounded border-[var(--color-border)] accent-[var(--color-copper)]"
-          />
-          {titleCase(FEATURE_LABELS[feature])}
-        </label>
-      ))}
+    <div className="space-y-2">
+      <div className="grid gap-2 sm:grid-cols-2">
+        {manageableFeatures.map((feature) => {
+          const locked = lockedByMail.includes(feature);
+          return (
+            <label
+              key={feature}
+              title={locked ? "Blocked because Mail is blocked" : undefined}
+              className={`flex items-center gap-2 text-[13px] text-[var(--color-text-muted)] ${locked ? "opacity-50" : ""}`}
+            >
+              <input
+                type="checkbox"
+                checked={!effective.includes(feature)}
+                disabled={locked}
+                onChange={() => onToggle(feature)}
+                className="h-4 w-4 rounded border-[var(--color-border)] accent-[var(--color-copper)]"
+              />
+              {titleCase(FEATURE_LABELS[feature])}
+            </label>
+          );
+        })}
+      </div>
+      {lockedByMail.length > 0 && (
+        <p data-testid="team-group-mail-dependents" className="text-[11px] text-[var(--color-text-faint)]">
+          Blocking Mail also blocks {lockedByMail.map((f) => FEATURE_LABELS[f]).join(", ")}.
+        </p>
+      )}
     </div>
   );
 }

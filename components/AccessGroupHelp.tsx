@@ -1,5 +1,5 @@
 import { FEATURE_LABELS, type FeatureKey } from "@/lib/feature-access";
-import { MAILBOX_SCOPED_FEATURES } from "@/lib/profile-access";
+import { MAILBOX_SCOPED_FEATURES, mergeRestrictedFeatures } from "@/lib/profile-access";
 import type { TeamGroup } from "@/components/AdminGroupsPanel";
 
 /**
@@ -17,7 +17,8 @@ export function AccessGroupHelp({
   /** The Own mailboxes module is on, so a group's mailbox limits stop at the common mailbox. */
   ownMailboxes?: boolean;
 }) {
-  const blocked = new Set(group?.restrictedFeatures ?? []);
+  // The same merge the server enforces: blocking Mail blocks Campaigns too.
+  const blocked = new Set(mergeRestrictedFeatures({ role: "staff" }, { restricted_features: group?.restrictedFeatures }));
   const can = manageable.filter((f) => !blocked.has(f)).map((f) => FEATURE_LABELS[f]);
   const cannot = manageable.filter((f) => blocked.has(f)).map((f) => FEATURE_LABELS[f]);
   const liftedInOwn = manageable.filter((f) => blocked.has(f) && MAILBOX_SCOPED_FEATURES.has(f)).map((f) => FEATURE_LABELS[f]);

@@ -2,6 +2,8 @@
 
 import { MAILBOX_ACCESS_LABELS, type MailboxAccessLevel } from "@/lib/mailbox-context-shared";
 import { titleCase } from "@/lib/title-case";
+import { FEATURE_LABELS, type FeatureKey } from "@/lib/feature-access";
+import { commonAccessScopeWithoutMail } from "@/lib/profile-access";
 
 export type MailboxAccessChoice = MailboxAccessLevel | "default";
 
@@ -23,13 +25,19 @@ export function MailboxAccessSelect({
   onChange,
   hasOwnMailbox,
   testId,
+  groupRestricted = [],
+  manageable = [],
 }: {
   value: MailboxAccessChoice;
   onChange: (value: MailboxAccessChoice) => void;
   hasOwnMailbox: boolean;
   testId?: string;
+  /** What the member's access group blocks: a group without Mail overrides the mail part of this. */
+  groupRestricted?: FeatureKey[];
+  manageable?: FeatureKey[];
 }) {
   const effective: MailboxAccessLevel = value === "default" ? (hasOwnMailbox ? "none" : "full") : value;
+  const stillGoverns = commonAccessScopeWithoutMail(groupRestricted, manageable);
   return (
     <div>
       <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
@@ -48,7 +56,17 @@ export function MailboxAccessSelect({
           </option>
         ))}
       </select>
-      <p className="mt-1 text-[11.5px] text-[var(--color-text-faint)]">{LEVEL_HELP[effective]}</p>
+      {stillGoverns && effective !== "none" ? (
+        // The level's usual description promises mail, which this group takes away.
+        <p data-testid="mailbox-access-no-mail" className="mt-1 text-[11.5px] font-medium text-[var(--color-danger)]">
+          This access group blocks Mail, so they can&apos;t read common mailbox mail whatever you choose here.
+          {stillGoverns.length > 0
+            ? ` This setting still applies to: ${stillGoverns.map((f) => FEATURE_LABELS[f]).join(", ")}.`
+            : ""}
+        </p>
+      ) : (
+        <p className="mt-1 text-[11.5px] text-[var(--color-text-faint)]">{LEVEL_HELP[effective]}</p>
+      )}
     </div>
   );
 }

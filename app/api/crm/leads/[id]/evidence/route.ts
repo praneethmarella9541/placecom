@@ -2,7 +2,7 @@ import { dbErrorMessage } from "@/lib/api-error";
 import { NextResponse } from "next/server";
 
 import { getUserOr401 } from "@/lib/request-auth";
-import { requireGmailAccessToken } from "@/lib/gmail-auth";
+import { requireMailReadAccess } from "@/lib/common-mail-access";
 import { DEFAULT_CRM_SETTINGS, type CrmSettings } from "@/lib/crm-settings";
 import {
   DISPLAY_EVIDENCE_LIMITS,
@@ -50,7 +50,7 @@ export async function GET(request: Request, props: { params: Promise<{ id: strin
     .maybeSingle();
   const settings = (settingsRow as CrmSettings | null) ?? DEFAULT_CRM_SETTINGS;
 
-  const auth = await requireGmailAccessToken(request);
+  const auth = await requireMailReadAccess(request);
   const evidence = await gatherLeadEvidence(
     supabase,
     { id: lead.id as string, email: lead.email as string | null, phone: lead.phone as string | null },

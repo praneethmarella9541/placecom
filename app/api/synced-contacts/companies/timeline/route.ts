@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getUserOr401 } from "@/lib/request-auth";
-import { requireGmailAccessToken } from "@/lib/gmail-auth";
+import { requireMailReadAccess } from "@/lib/common-mail-access";
 import { listThreadsPage } from "@/lib/gmail-inbox";
 import { gmailDomainQuery } from "@/lib/gmail-address-query";
 import { classifyEmail, type EmailCategory } from "@/lib/email-category";
@@ -33,7 +33,7 @@ export async function GET(request: Request) {
   const domain = new URL(request.url).searchParams.get("domain")?.trim().toLowerCase();
   if (!domain) return NextResponse.json({ error: "domain is required" }, { status: 400 });
 
-  const auth = await requireGmailAccessToken(request);
+  const auth = await requireMailReadAccess(request);
   if (!auth.ok) return NextResponse.json({ error: auth.message }, { status: auth.status });
 
   try {

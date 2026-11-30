@@ -143,7 +143,14 @@ export function AdminInviteTeamPanel({ groups = [], manageableFeatures = [], sho
             {showError && <p className="mt-1 text-[12px] text-[var(--color-danger)]">Enter a valid email address, like name@company.com.</p>}
             </div>
             {showMailboxAccess && (
-              <MailboxAccessSelect testId="team-invite-mailbox-access" value={access} onChange={setAccess} hasOwnMailbox={false} />
+              <MailboxAccessSelect
+                testId="team-invite-mailbox-access"
+                value={access}
+                onChange={setAccess}
+                hasOwnMailbox={false}
+                groupRestricted={groups.find((g) => g.id === groupId)?.restrictedFeatures}
+                manageable={manageableFeatures}
+              />
             )}
             <div className="min-w-0">
               <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400" htmlFor="team-invite-group">

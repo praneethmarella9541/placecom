@@ -2,6 +2,7 @@ import { dbErrorMessage } from "@/lib/api-error";
 import { NextResponse } from "next/server";
 import { getUserOr401 } from "@/lib/request-auth";
 import { requireGmailAccessToken } from "@/lib/gmail-auth";
+import { requireMailReadAccess } from "@/lib/common-mail-access";
 import { listThreadsPage } from "@/lib/gmail-inbox";
 import { gmailAddressQuery } from "@/lib/gmail-address-query";
 import { searchPrimaryCalendarEvents } from "@/lib/google-calendar";
@@ -73,7 +74,7 @@ export async function GET(request: Request, props: { params: Promise<{ id: strin
   try {
     if (source === "email") {
       if (!contact.email) return NextResponse.json({ items: [] });
-      const auth = await requireGmailAccessToken(request);
+      const auth = await requireMailReadAccess(request);
       if (!auth.ok) return NextResponse.json({ error: auth.message }, { status: auth.status });
 
       const page = await listThreadsPage(auth.accessToken, {

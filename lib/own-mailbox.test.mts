@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isInOwnMailbox } from "./own-mailbox.ts";
-import { restrictionsForMailbox } from "./profile-access.ts";
+import { commonAccessScopeWithoutMail, mergeRestrictedFeatures, restrictionsForMailbox } from "./profile-access.ts";
 
 type Row = Record<string, unknown>;
 
@@ -51,4 +51,15 @@ test("no active own mailbox means restrictions stay", async () => {
 test("only mailbox features are lifted in the own mailbox", () => {
   assert.deepEqual(restrictionsForMailbox(["inbox", "drive", "crm", "contacts"], true), ["crm", "contacts"]);
   assert.deepEqual(restrictionsForMailbox(["inbox", "crm"], false), ["inbox", "crm"]);
+});
+
+test("blocking Mail blocks what depends on it, and leaves common access governing the rest", () => {
+  const merged = mergeRestrictedFeatures({ role: "staff" }, { restricted_features: ["inbox", "crm", "drive"] });
+  assert.deepEqual([...merged].sort(), ["campaigns", "crm", "drive", "inbox", "mailTemplates", "sequences"]);
+  // Only Mail drags others with it.
+  assert.deepEqual(mergeRestrictedFeatures({ role: "staff" }, { restricted_features: ["sequences"] }), ["sequences"]);
+  // All of them are mailbox features, so a member's own mailbox keeps them.
+  assert.deepEqual(restrictionsForMailbox(merged, true), ["crm"]);
+  assert.deepEqual(commonAccessScopeWithoutMail(merged, ["inbox", "drive", "docs", "calendar", "crm"]), ["docs", "calendar"]);
+  assert.equal(commonAccessScopeWithoutMail(["drive"], ["drive", "docs"]), null);
 });

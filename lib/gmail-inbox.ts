@@ -16,6 +16,8 @@ import {
   type GmailCallTiming,
   type GmailPriority,
 } from "@/lib/gmail-quota";
+import { markSendBlocked } from "@/lib/gmail-send-block";
+import { GmailSendLimitError, isMailSendingLimit, parseRetryAfter } from "@/lib/gmail-send-limit";
 import {
   getCachedThreadMeta,
   setCachedThreadMeta,
@@ -1288,6 +1290,8 @@ function buildMimeBody(
   };
 }
 
+const SEND_MAX_BACKOFF_MS = 20_000;
+
 export async function sendMailViaGmail(
   accessToken: string,
   options: {
@@ -1384,7 +1388,13 @@ export async function sendMailViaGmail(
         },
         body: JSON.stringify(body),
       },
-      { mailboxKey: options.mailboxKey, cost: GMAIL_COST.messagesSend, priority: options.priority }
+      {
+        mailboxKey: options.mailboxKey,
+        cost: GMAIL_COST.messagesSend,
+        priority: options.priority,
+        // The send route is cut off at 60s; give up while there is still time to say why.
+        maxBackoffMs: SEND_MAX_BACKOFF_MS,
+      }
     );
   } catch (e) {
     throw new Error(describeUpstreamFetchError(e, "Gmail API (send)"));
@@ -1397,6 +1407,10 @@ export async function sendMailViaGmail(
   }
   if (!res.ok) {
     const text = await res.text();
+    if (isMailSendingLimit(res.status, text)) {
+      if (options.mailboxKey) await markSendBlocked(options.mailboxKey);
+      throw new GmailSendLimitError(parseRetryAfter(text));
+    }
     throwIfGmailInsufficientScope(res.status, text);
     throw new Error(`Gmail send ${res.status}: ${text}`);
   }

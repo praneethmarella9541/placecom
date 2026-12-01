@@ -25,6 +25,8 @@ import {
   windowFromSequenceRow,
 } from "@/lib/sequence-server";
 import { runSequencesCron } from "@/lib/sequence-runner";
+import { scheduledSendRoom } from "@/lib/sequence-send-cap";
+import { sendBlockedUntil } from "@/lib/gmail-send-block";
 import { buildEnrollmentMergeFields } from "@/lib/sequence-variables";
 
 export const runtime = "nodejs";
@@ -477,6 +479,11 @@ export async function POST(request: Request) {
     // this pass does not finish (a Gmail error, the time budget) stays due and the scheduler
     // takes it from there, so a failure here never undoes the schedule.
     const sendingNow = !startAt;
+    // Read before the pass starts, so the composer can say if some of these will have to wait.
+    const waitingForLimit =
+      sendingNow &&
+      ((await sendBlockedUntil(ctx.mailboxOwnerId)) !== null ||
+        (await scheduledSendRoom(ctx.svc, ctx.mailboxOwnerId)) < enrollmentRows.length);
     if (sendingNow) {
       after(async () => {
         try {
@@ -497,6 +504,7 @@ export async function POST(request: Request) {
       sequenceId,
       scheduled: enrollmentRows.length,
       sendingNow,
+      waitingForLimit,
       firstRunAt: firstRunAt.toISOString(),
     });
   } catch (e) {

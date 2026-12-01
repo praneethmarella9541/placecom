@@ -4,6 +4,8 @@ import { requireGmailAccessToken } from "@/lib/gmail-auth";
 import { sendMailViaGmail, type SendAttachment } from "@/lib/gmail-inbox";
 import { addMessageLabels } from "@/lib/gmail-labels";
 import { GMAIL_INSUFFICIENT_SCOPE } from "@/lib/gmail-scope-error";
+import { sendBlockedUntil } from "@/lib/gmail-send-block";
+import { GMAIL_SEND_LIMIT, GMAIL_SEND_LIMIT_MESSAGE } from "@/lib/gmail-send-limit";
 import { createServerSupabaseClient } from "@/lib/supabase-server";
 import { createServiceSupabase } from "@/lib/supabase-service";
 import {
@@ -56,11 +58,31 @@ function getAppUrl(): string {
   return "http://localhost:3000";
 }
 
+/** `error` is the sentence itself: the mobile app and older tabs show it as it is. */
+function sendLimitResponse() {
+  return NextResponse.json(
+    { error: GMAIL_SEND_LIMIT_MESSAGE, code: GMAIL_SEND_LIMIT },
+    { status: 429 }
+  );
+}
+
+/** Whether this mailbox is blocked for Gmail's sending limit; the composer asks before offering Send. */
+export async function GET(request: Request) {
+  const auth = await requireGmailAccessToken(request);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.message }, { status: auth.status });
+  }
+  const blocked = (await sendBlockedUntil(auth.mailboxOwnerId)) !== null;
+  return NextResponse.json({ blocked }, { headers: { "Cache-Control": "no-store" } });
+}
+
 export async function POST(request: Request) {
   const auth = await requireGmailAccessToken(request);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.message }, { status: auth.status });
   }
+  // Gmail refused this mailbox moments ago: say so without asking it again.
+  if (await sendBlockedUntil(auth.mailboxOwnerId)) return sendLimitResponse();
 
   let body: Body;
   try {
@@ -207,6 +229,7 @@ export async function POST(request: Request) {
         { status: 401 }
       );
     }
+    if (err.code === GMAIL_SEND_LIMIT) return sendLimitResponse();
     if (err.code === GMAIL_INSUFFICIENT_SCOPE) {
       return NextResponse.json(
         { error: GMAIL_INSUFFICIENT_SCOPE, message: err.message },

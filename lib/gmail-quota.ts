@@ -2,6 +2,7 @@ import "server-only";
 
 import { createServiceSupabase } from "@/lib/supabase-service";
 import { WARM_PAUSE_MS, bump, pauseKey } from "@/lib/gmail-claims";
+import { isMailSendingLimit } from "@/lib/gmail-send-limit";
 
 /**
  * Shared Gmail quota governor.
@@ -565,13 +566,19 @@ export type GmailFetchOptions = {
   priority?: GmailPriority;
   /** Filled in with where the call's time went (see GmailCallTiming). */
   timing?: GmailCallTiming;
+  /**
+   * Most time to spend backing off, in total. A call that would go over it gets the throttled
+   * response back instead. Set it where the caller runs under a time limit.
+   */
+  maxBackoffMs?: number;
 };
 
 /**
  * The single entry point every Gmail HTTP call should go through: spends the
  * call's quota units first, then retries with exponential backoff + jitter on
  * 429 and the 403-with-rate-limit-reason variant. Non-quota failures (401, 404,
- * insufficient scope, …) return immediately for the caller's own handling.
+ * insufficient scope, …) return immediately for the caller's own handling, and
+ * so does a reached sending limit, which no amount of retrying clears.
  */
 export async function fetchGmail(
   url: string,
@@ -583,6 +590,7 @@ export async function fetchGmail(
   const priority = opts?.priority ?? "interactive";
 
   const timing = opts?.timing;
+  let sleptMs = 0;
   for (let attempt = 0; ; attempt++) {
     if (key) await spendGmailQuota(key, cost, priority, timing);
     const h0 = Date.now();
@@ -595,6 +603,11 @@ export async function fetchGmail(
 
     const bodyText = await res.clone().text();
     if (!isRateLimitedResponse(res.status, bodyText)) return res;
+    // Lasts hours, and covers sending only: leave the read bucket alone.
+    if (isMailSendingLimit(res.status, bodyText)) {
+      console.warn(`[gmail-quota] ${GMAIL_INSTANCE_ID} mailbox is at Gmail's sending limit: "${rateLimitMessage(bodyText)}"`);
+      return res;
+    }
 
     // We were throttled despite the bucket — the account's real usage ran
     // ahead of what this bucket knew about (another instance, another app, or
@@ -613,6 +626,8 @@ export async function fetchGmail(
     const backoffMs = retryAfterHeader
       ? Number(retryAfterHeader) * 1000
       : Math.min(RATE_LIMIT_MAX_BACKOFF_MS, 1000 * 2 ** attempt) + Math.random() * 1000;
+    if (opts?.maxBackoffMs !== undefined && sleptMs + backoffMs > opts.maxBackoffMs) return res;
+    sleptMs += backoffMs;
 
     if (key) {
       const s = statsFor(key);

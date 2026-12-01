@@ -79,6 +79,7 @@ export async function GET(request: Request) {
         replied: 0,
         bounced: 0,
         failed: 0,
+        held: 0,
         mailboxes: 0,
         durationMs: 0,
         build,

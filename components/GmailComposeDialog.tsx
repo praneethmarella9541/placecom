@@ -15,6 +15,8 @@ import { RichTextEditor, type RichTextEditorHandle } from "@/components/RichText
 import { ComposeDraftSaveIndicator } from "@/components/ComposeDraftSaveIndicator";
 import { GmailComposeFooter } from "@/components/GmailComposeFooter";
 import { GmailComposeErrorDialog } from "@/components/GmailComposeErrorDialog";
+import { SendLimitNotice } from "@/components/SendLimitNotice";
+import { useSendBlocked } from "@/hooks/useSendBlocked";
 import { VariableFallbackChip } from "@/components/VariableFallbackChip";
 import { SubjectWithVariables, type SubjectHandle } from "@/components/SubjectWithVariables";
 import { GmailAvatar } from "@/components/GmailAvatar";
@@ -237,6 +239,8 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
 
   const centered = placement === "centered";
   const reviewing = !!review;
+  // Gmail's sending limit turns Send off. Scheduling stays available: that mail goes out later.
+  const sendBlocked = useSendBlocked(open && !minimized, composeError);
 
   /**
    * Photos into the body at the caret, one after another in the order given —
@@ -743,6 +747,12 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
           {sidePanel}
           </div>
 
+          {sendBlocked ? (
+            <SendLimitNotice
+              scheduling={!!schedulingEnabled}
+              canSchedule={!!massSending && !!onSchedulingChange}
+            />
+          ) : null}
           {footerNotice}
 
           <input
@@ -774,7 +784,7 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
             onAttach={onAttachClick}
             onAttachPhoto={() => photoInputRef.current?.click()}
             onDiscard={onDiscard}
-            sendDisabled={sendDisabled}
+            sendDisabled={sendDisabled || (sendBlocked && !schedulingEnabled)}
             sending={sending}
             sendLabel={sendLabel}
             massSending={massSending}

@@ -18,6 +18,7 @@ import { GmailAttachmentPreviews } from "@/components/GmailAttachmentPreviews";
 import { GmailAvatar } from "@/components/GmailAvatar";
 import { isCalendarInviteThread } from "@/lib/calendar-invite-email";
 import { GmailComposeDialog } from "@/components/GmailComposeDialog";
+import { MassSendStoppedDialog } from "@/components/MassSendStoppedDialog";
 import {
   MassRecipientsPanel,
   type MassImport,
@@ -70,6 +71,7 @@ import {
   type ComposeDraftSaveStatus,
 } from "@/lib/gmail-draft-autosave";
 import { sendsAsDriveLink } from "@/lib/gmail-draft-limits";
+import { GMAIL_SEND_LIMIT } from "@/lib/gmail-send-limit";
 import { markTemplateCopy } from "@/hooks/useMailTemplates";
 import { creepProgress, type AttachmentUploadKind } from "@/components/AttachmentUploadRow";
 import { uploadInlineImage } from "@/lib/upload-inline-image";
@@ -1629,6 +1631,16 @@ export default function InboxPage() {
   }, []);
 
   const [composeOpen, setComposeOpen] = useState(_restoredCompose !== null);
+  // Read by a background send that fails: its closure only knows how things stood at the click.
+  const composeOpenRef = useRef(composeOpen);
+  composeOpenRef.current = composeOpen;
+  /** A mass send cut short by Gmail's sending limit — who still needs it. */
+  const [massStopped, setMassStopped] = useState<{
+    sent: number;
+    total: number;
+    unsent: string[];
+    messageReopened: boolean;
+  } | null>(null);
   const [composeTo, setComposeTo] = useState(_restoredCompose?.to ?? "");
   const [composeCc, setComposeCc] = useState(_restoredCompose?.cc ?? "");
   const [composeBcc, setComposeBcc] = useState(_restoredCompose?.bcc ?? "");
@@ -5485,6 +5497,7 @@ export default function InboxPage() {
         scheduled?: number;
         sequenceId?: string;
         sendingNow?: boolean;
+        waitingForLimit?: boolean;
         firstRunAt?: string;
       };
       if (!res.ok) {
@@ -5509,7 +5522,9 @@ export default function InboxPage() {
       showSendSnack(
         {
           phase: "sent",
-          message: sendingNow
+          message: data.waitingForLimit
+            ? `Scheduled ${count} email${count === 1 ? "" : "s"}. The mailbox is near its sending limit, so some will wait and go out automatically.`
+            : sendingNow
             ? `Scheduled ${count} email${count === 1 ? "" : "s"} — sending now. You can close this; it runs even when you're away.`
             : `Scheduled ${count} email${count === 1 ? "" : "s"}${first ? ` — first send ${first}` : ""}. It runs even when you're away.`,
         },
@@ -5560,6 +5575,8 @@ export default function InboxPage() {
 
     let sent = 0;
     const failed: string[] = [];
+    /** Set when Gmail's sending limit stops the batch: everyone from that recipient on. */
+    let leftUnsent: string[] | null = null;
     try {
       const attachments = await resolveAttachmentsForUpload(snapshot.files);
       // Staged files (every attachment added in compose, and every file copied
@@ -5597,7 +5614,12 @@ export default function InboxPage() {
             }),
           });
           if (!res.ok) {
-            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+            // Every recipient after this one would be refused too, so stop here.
+            if (data.code === GMAIL_SEND_LIMIT) {
+              leftUnsent = rows.slice(i).map((r) => r.email);
+              break;
+            }
             throw new Error(data.error || "Send failed");
           }
           sent += 1;
@@ -5611,6 +5633,30 @@ export default function InboxPage() {
         phase: "error",
         message: e instanceof Error ? e.message : "Could not send campaign",
       });
+      return;
+    }
+
+    if (leftUnsent) {
+      // Put the message back, so it survives as a draft to send the rest from — unless another
+      // one is being written, which must not be overwritten. The saved draft is kept either way.
+      const reopen = !composeOpenRef.current;
+      if (reopen) {
+        setComposeSubject(snapshot.subject);
+        setComposeBody(snapshot.body);
+        setComposeFiles(snapshot.files);
+        setComposeLabelIds(snapshot.labelIds);
+        setComposeDraftId(snapshot.draftId);
+        setComposeOpen(true);
+        setComposeMinimized(false);
+      }
+      setSendSnack(null);
+      setMassStopped({
+        sent,
+        total: rows.length,
+        unsent: [...failed, ...leftUnsent],
+        messageReopened: reopen,
+      });
+      void loadThreads({ forceRefresh: true });
       return;
     }
 
@@ -5757,6 +5803,7 @@ export default function InboxPage() {
     }
 
     // ── Background send ───────────────────────────────────────────────────
+    let atSendLimit = false;
     try {
       const attachments = await resolveAttachmentsForUpload(snapshot.files);
       const stagedUploadIds = snapshot.files
@@ -5787,13 +5834,18 @@ export default function InboxPage() {
           labelIds: snapshot.labelIds.length ? snapshot.labelIds : undefined,
         }),
       });
-      const data = (await res.json()) as {
+      // A timeout or a platform error page is not JSON; report the status rather than the parse error.
+      const data = (await res.json().catch(() => ({}))) as {
         error?: string;
+        code?: string;
         id?: string;
         threadId?: string;
         labelError?: string;
       };
-      if (!res.ok) throw new Error(data.error || "Send failed");
+      if (!res.ok) {
+        atSendLimit = data.code === GMAIL_SEND_LIMIT;
+        throw new Error(data.error || `Send failed (the server answered ${res.status}).`);
+      }
 
       // Delete the draft it was based on (fire-and-forget).
       if (snapshot.draftId) {
@@ -5891,27 +5943,37 @@ export default function InboxPage() {
           });
         }
       }
-      // Show error snackbar with Retry button — re-opens compose with the
-      // original content so the user doesn't lose their message.
+      // Re-opens compose with the original content, so the message isn't lost
+      // and autosave keeps it as a draft.
+      const reopenCompose = () => {
+        setSendSnack(null);
+        setComposeKind(snapshot.kind);
+        setComposeThreadId(snapshot.threadId);
+        setComposeInReplyToId(snapshot.inReplyToMessageId);
+        setComposeTo(snapshot.to);
+        setComposeCc(snapshot.cc);
+        setComposeBcc(snapshot.bcc);
+        setComposeSubject(snapshot.subject);
+        setComposeBody(snapshot.htmlBody);
+        setComposeFiles(snapshot.files);
+        setComposeLabelIds(snapshot.labelIds);
+        setComposeDraftId(snapshot.draftId);
+        setComposeCcBccOpen(!!snapshot.cc.trim() || !!snapshot.bcc.trim());
+        setComposeOpen(true);
+        setComposeMinimized(false);
+      };
+
+      // At the sending limit an immediate retry can't work: bring the composer back with the
+      // reason on it. Unless another message is being written, which must not be overwritten.
+      if (atSendLimit && !composeOpenRef.current) {
+        reopenCompose();
+        setComposeFieldError({ title: "Gmail sending limit reached", message: msg });
+        return;
+      }
       showSendSnack({
         phase: "error",
-        message: msg,
-        retry: () => {
-          setSendSnack(null);
-          setComposeKind(snapshot.kind);
-          setComposeThreadId(snapshot.threadId);
-          setComposeInReplyToId(snapshot.inReplyToMessageId);
-          setComposeTo(snapshot.to);
-          setComposeCc(snapshot.cc);
-          setComposeBcc(snapshot.bcc);
-          setComposeSubject(snapshot.subject);
-          setComposeBody(snapshot.htmlBody);
-          setComposeFiles(snapshot.files);
-          setComposeDraftId(snapshot.draftId);
-          setComposeCcBccOpen(!!snapshot.cc.trim() || !!snapshot.bcc.trim());
-          setComposeOpen(true);
-          setComposeMinimized(false);
-        },
+        message: atSendLimit ? "Not sent: sending limit reached" : msg,
+        retry: reopenCompose,
       });
     }
   }
@@ -7577,6 +7639,10 @@ export default function InboxPage() {
           />
         }
       />
+
+      {massStopped ? (
+        <MassSendStoppedDialog {...massStopped} onClose={() => setMassStopped(null)} />
+      ) : null}
 
       {massToggleConfirm ? (
         <MassSendingToggleDialog

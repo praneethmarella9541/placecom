@@ -8,6 +8,8 @@ import { checkThreadForReplyOrBounce, searchForBounceNotification } from "@/lib/
 import { recordThreadResponses } from "@/lib/email-responses";
 import { GMAIL_INSUFFICIENT_SCOPE } from "@/lib/gmail-scope-error";
 import { sendMailViaGmail } from "@/lib/gmail-inbox";
+import { sendBlockedUntil } from "@/lib/gmail-send-block";
+import { GmailSendLimitError } from "@/lib/gmail-send-limit";
 import { getMailboxAccessTokenForOwner } from "@/lib/mailbox-google-token";
 import { addMessageLabels } from "@/lib/gmail-labels";
 import { buildEnrollmentMergeFields } from "@/lib/sequence-variables";
@@ -23,6 +25,7 @@ import {
 } from "@/lib/sequence-schedule";
 import { resolveEnrollmentMergeFields, windowFromSequenceRow } from "@/lib/sequence-server";
 import { CLAIM_LEASE_SECONDS } from "@/lib/sequence-due-check";
+import { holdForSendLimit, scheduledSendRoom, SEND_LIMIT_HOLD_MS } from "@/lib/sequence-send-cap";
 import { createServiceSupabase } from "@/lib/supabase-service";
 
 /**
@@ -37,6 +40,10 @@ import { createServiceSupabase } from "@/lib/supabase-service";
  *  - a partial unique index on sequence_sends (enrollment_id, step_id) where
  *    status in ('sending','sent') makes a duplicate send impossible even if a
  *    lease is somehow bypassed (double invocation, retry after a network blip).
+ *
+ * Sending limit: scheduled mail waits once a mailbox is near Gmail's daily limit
+ * (lib/sequence-send-cap.ts) or while Gmail is refusing it (lib/gmail-send-block.ts),
+ * and a refusal holds the mailbox's mail without using up anyone's attempts.
  */
 
 /**
@@ -77,6 +84,8 @@ export type CronSummary = {
   replied: number;
   bounced: number;
   failed: number;
+  /** Claimed recipients put back because the mailbox is at its sending limit. */
+  held: number;
   mailboxes: number;
   durationMs: number;
 };
@@ -218,6 +227,8 @@ type MailboxContext = {
   ownerId: string;
   mailboxAddress?: string;
   sentTodayBySequence: Map<string, number>;
+  /** Scheduled mails this mailbox may still send before it reaches its cap. */
+  room: number;
 };
 
 /**
@@ -308,6 +319,7 @@ async function processEnrollment(
       ctx.summary.replied += 1;
       await markCampaignOutcome(ctx, sequence, enrollment.email, "replied");
       await finishEnrollment(ctx, enrollment.id, "replied", {
+        last_error: null,
         replied_at: now.toISOString(),
         reply_checked_at: now.toISOString(),
       });
@@ -478,6 +490,7 @@ async function processEnrollment(
     const sentAt = new Date().toISOString();
     ctx.summary.sent += 1;
     mailbox.sentTodayBySequence.set(sequence.id, sentToday + 1);
+    mailbox.room -= 1;
 
     await ctx.svc
       .from("sequence_sends")
@@ -546,7 +559,8 @@ async function processEnrollment(
   } catch (err) {
     const error = err as Error & { code?: string };
     const message = error.message || "Send failed";
-    ctx.summary.failed += 1;
+    const atSendLimit = error instanceof GmailSendLimitError;
+    if (!atSendLimit) ctx.summary.failed += 1;
 
     await ctx.svc
       .from("sequence_sends")
@@ -556,6 +570,10 @@ async function processEnrollment(
     if (trackingId) {
       await ctx.svc.from("email_tracking").delete().eq("id", trackingId);
     }
+
+    // Neither is the mailbox being at its sending limit. The caller holds this recipient and
+    // the rest of the mailbox; nothing here counts as an attempt.
+    if (atSendLimit) throw error;
 
     // A token problem is not this recipient's fault — don't burn an attempt.
     if (error.code === "UNAUTHORIZED" || error.code === GMAIL_INSUFFICIENT_SCOPE) {
@@ -685,6 +703,7 @@ export async function runSequencesCron(
     replied: 0,
     bounced: 0,
     failed: 0,
+    held: 0,
     mailboxes: 0,
     durationMs: 0,
   };
@@ -752,6 +771,31 @@ export async function runSequencesCron(
     for (const [ownerId, enrollments] of Array.from(byMailbox.entries())) {
       seenMailboxes.add(ownerId);
 
+      const hold = async (waiting: EnrollmentRow[], until: Date) => {
+        ctx.summary.held += waiting.length;
+        await holdForSendLimit(svc, {
+          mailboxOwnerId: ownerId,
+          claimedIds: waiting.map((e) => e.id),
+          until,
+        });
+      };
+      const holdUntil = () => new Date(Date.now() + SEND_LIMIT_HOLD_MS);
+
+      // Both checked before anything touches Gmail, so waiting costs no calls at all.
+      if (!ctx.dryRun) {
+        const blockedUntil = await sendBlockedUntil(ownerId);
+        if (blockedUntil) {
+          // Back as the block ends, so this scheduler is the one to find out if Gmail accepts again.
+          await hold(enrollments, blockedUntil);
+          continue;
+        }
+      }
+      const room = ctx.dryRun ? Number.POSITIVE_INFINITY : await scheduledSendRoom(svc, ownerId);
+      if (room <= 0) {
+        await hold(enrollments, holdUntil());
+        continue;
+      }
+
       // One token resolve per mailbox, not per enrollment.
       const token = await getMailboxAccessTokenForOwner(ownerId);
       if (!token.ok) {
@@ -769,6 +813,7 @@ export async function runSequencesCron(
         ownerId,
         mailboxAddress: token.gmailAddress,
         sentTodayBySequence: new Map(),
+        room,
       };
 
       // Merge fields are read from the contacts now, not from the copy taken
@@ -801,8 +846,14 @@ export async function runSequencesCron(
         mailbox.sentTodayBySequence.set(sequenceId, count ?? 0);
       }
 
+      let position = 0;
       try {
-        for (const enrollment of enrollments) {
+        for (; position < enrollments.length; position++) {
+          const enrollment = enrollments[position];
+          if (mailbox.room <= 0) {
+            await hold(enrollments.slice(position), holdUntil());
+            break;
+          }
           if (Date.now() - startedAt > deadlineMs || summary.sent >= maxSends) {
             await releaseClaim(ctx, enrollment.id);
             continue;
@@ -827,10 +878,18 @@ export async function runSequencesCron(
           await processEnrollment(ctx, enrollment, sequence, steps, mailbox, { mergeFields });
           await sleep(GAP_MS);
         }
-      } catch {
-        // Mailbox-level abort (token died mid-run): hand back every remaining lease.
-        for (const enrollment of enrollments) {
-          await releaseClaim(ctx, enrollment.id);
+      } catch (err) {
+        if (err instanceof GmailSendLimitError) {
+          // Gmail refused: this recipient and everyone after it wait.
+          await hold(
+            enrollments.slice(position),
+            new Date(Math.max(holdUntil().getTime(), err.retryAt?.getTime() ?? 0)),
+          );
+        } else {
+          // Mailbox-level abort (token died mid-run): hand back every remaining lease.
+          for (const enrollment of enrollments) {
+            await releaseClaim(ctx, enrollment.id);
+          }
         }
       }
     }

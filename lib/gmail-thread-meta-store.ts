@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createServiceSupabase } from "@/lib/supabase-service";
+import { repairMojibake } from "@/lib/mime-subject";
 import { setCachedThreadMeta, type ThreadMeta } from "@/lib/gmail-thread-meta-cache";
 
 /**
@@ -66,7 +67,8 @@ function fail(e: unknown, what: string): void {
 
 function rowToMeta(r: Row): ThreadMeta {
   return {
-    subject: r.subject,
+    // Rows stored before the subject fix hold the garbled text (â€“); repair on the way out.
+    subject: repairMojibake(r.subject),
     from: r.from_header,
     date: r.last_date,
     labelIds: r.label_ids ?? [],
@@ -85,7 +87,7 @@ function metaToRow(mailbox: string, it: StoredMetaItem) {
     mailbox_owner_id: mailbox,
     thread_id: it.threadId,
     history_id: it.historyId,
-    subject: m.subject ?? "",
+    subject: repairMojibake(m.subject ?? ""),
     from_header: m.from ?? "",
     last_date: m.date ?? "",
     label_ids: m.labelIds ?? [],

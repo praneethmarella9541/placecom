@@ -113,6 +113,10 @@ function measureVisibleEmailHeight(doc: Document): number {
   body.style.height = "auto";
   body.style.minHeight = "0";
 
+  // Measure from the top of the DOCUMENT, not the body. A first child's top margin can collapse through
+  // the body and push the content down (here 16px): the iframe still has to cover that space, and
+  // measuring from the body's top left the last line of the message cut off.
+  const docTop = doc.documentElement.getBoundingClientRect().top;
   const bodyTop = body.getBoundingClientRect().top;
   let maxBottom = bodyTop;
 
@@ -125,8 +129,8 @@ function measureVisibleEmailHeight(doc: Document): number {
   const bodyRect = body.getBoundingClientRect();
   if (bodyRect.bottom > maxBottom) maxBottom = bodyRect.bottom;
 
-  const visible = Math.ceil(maxBottom - bodyTop);
-  const scroll = body.scrollHeight;
+  const visible = Math.ceil(maxBottom - docTop);
+  const scroll = body.scrollHeight + Math.max(0, Math.round(bodyTop - docTop));
 
   if (scroll > visible + 80) return Math.max(visible, 40);
   return Math.max(visible, scroll, 40);

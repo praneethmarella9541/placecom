@@ -1,4 +1,5 @@
 import { draftSubjectForMime } from "@/lib/gmail-draft-subject";
+import { encodeMimeHeader } from "@/lib/mime-subject";
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
@@ -51,9 +52,10 @@ function buildAlternativeMime(opts: {
 }
 
 function replaceHeaderLine(headers: string, name: string, value: string): string {
-  const re = new RegExp(`^${name}:\\s*.*$`, "im");
+  // Include folded continuation lines, so a long (encoded) value is replaced whole.
+  const re = new RegExp(`^${name}:[ \\t]*.*(?:\\r?\\n[ \\t].*)*`, "im");
   const line = `${name}: ${value}`;
-  if (re.test(headers)) return headers.replace(re, line);
+  if (re.test(headers)) return headers.replace(re, () => line);
   return `${headers}\r\n${line}`;
 }
 
@@ -97,7 +99,7 @@ export function rebuildDraftRawPreservingAttachments(
   headerBlock = replaceHeaderLine(headerBlock, "To", opts.to);
   if (opts.cc?.trim()) headerBlock = replaceHeaderLine(headerBlock, "Cc", opts.cc.trim());
   if (opts.bcc?.trim()) headerBlock = replaceHeaderLine(headerBlock, "Bcc", opts.bcc.trim());
-  headerBlock = replaceHeaderLine(headerBlock, "Subject", draftSubjectForMime(opts.subject));
+  headerBlock = replaceHeaderLine(headerBlock, "Subject", encodeMimeHeader(draftSubjectForMime(opts.subject)));
 
   const mixedMatch = headerBlock.match(
     /Content-Type:\s*multipart\/mixed;\s*boundary="([^"]+)"/i

@@ -8,6 +8,7 @@ import {
 } from "@/lib/draft-attachment-staging";
 import { rebuildDraftRawPreservingAttachments } from "@/lib/gmail-draft-mime";
 import { draftSubjectForCompose, draftSubjectForMime } from "@/lib/gmail-draft-subject";
+import { encodeMimeHeader, repairMojibake } from "@/lib/mime-subject";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -99,7 +100,7 @@ function buildRaw(opts: {
     `To: ${opts.to}`,
     ...(opts.cc ? [`Cc: ${opts.cc}`] : []),
     ...(opts.bcc ? [`Bcc: ${opts.bcc}`] : []),
-    `Subject: ${draftSubjectForMime(opts.subject ?? "")}`,
+    `Subject: ${encodeMimeHeader(draftSubjectForMime(opts.subject ?? ""))}`,
     "MIME-Version: 1.0",
   ];
 
@@ -246,7 +247,7 @@ export async function GET(request: Request) {
     to: get('To'),
     cc: get('Cc'),
     bcc: get('Bcc'),
-    subject: draftSubjectForCompose(get("Subject")),
+    subject: draftSubjectForCompose(repairMojibake(get("Subject"))),
     textBody: collectText(payload),
     htmlBody: collectHtml(payload),
     attachments: collectAttachments(payload).map((a) => ({ ...a, messageId })),

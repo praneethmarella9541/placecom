@@ -7,6 +7,7 @@ import {
   normalizeGmailSearchQuery,
 } from "@/lib/gmail-search-query";
 import { draftSubjectForDisplay } from "@/lib/gmail-draft-subject";
+import { encodeMimeHeader, repairMojibake } from "@/lib/mime-subject";
 import { throwIfGmailInsufficientScope } from "@/lib/gmail-scope-error";
 import {
   fetchGmail,
@@ -140,7 +141,7 @@ async function fetchMessageMeta(
     const contentType = get("Content-Type");
     const hasAttachments = /^multipart\/mixed/i.test(contentType);
     return {
-      subject: get("Subject"),
+      subject: repairMojibake(get("Subject")),
       from: get("From"),
       date,
       labelIds: data.labelIds ?? [],
@@ -314,7 +315,7 @@ function deriveThreadMeta(td: RawThreadMessages): ThreadMeta {
   return {
     participants,
     messageCount: msgs.length,
-    subject: getH(first, "Subject"),
+    subject: repairMojibake(getH(first, "Subject")),
     from: getH(last, "From"),
     date,
     // Strip folder-state labels — the row's folder tab already conveys this.
@@ -1012,7 +1013,7 @@ export async function getThreadMessages(
   for (const m of sorted) {
     const payload = m.payload || {};
     const headers = (payload.headers as GmailHeader[]) || [];
-    const subject = getHeader(headers, "Subject");
+    const subject = repairMojibake(getHeader(headers, "Subject"));
     const from = getHeader(headers, "From");
     const to = getHeader(headers, "To");
     const cc = getHeader(headers, "Cc");
@@ -1332,7 +1333,7 @@ export async function sendMailViaGmail(
       };
       const headers = meta.payload?.headers || [];
       const mid = getHeader(headers, "Message-ID");
-      const sub = getHeader(headers, "Subject");
+      const sub = repairMojibake(getHeader(headers, "Subject"));
       const ref = getHeader(headers, "References");
       if (mid) inReplyTo = mid;
       if (sub && options.subject.trim() === "") {
@@ -1362,7 +1363,7 @@ export async function sendMailViaGmail(
     `To: ${options.to}`,
     ...(options.cc ? [`Cc: ${options.cc}`] : []),
     ...(options.bcc ? [`Bcc: ${options.bcc}`] : []),
-    `Subject: ${subj}`,
+    `Subject: ${encodeMimeHeader(subj)}`,
     "MIME-Version: 1.0",
     `Content-Type: ${contentType}`,
   ];

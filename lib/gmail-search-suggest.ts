@@ -5,6 +5,7 @@ import { normalizeGmailSearchQuery } from "@/lib/gmail-search-query";
 import { throwIfGmailInsufficientScope } from "@/lib/gmail-scope-error";
 import { fetchGmail, GMAIL_COST } from "@/lib/gmail-quota";
 import { describeUpstreamFetchError } from "@/lib/fetch-errors";
+import { repairMojibake } from "@/lib/mime-subject";
 
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 
@@ -131,7 +132,7 @@ async function threadMeta(
       );
       return (h?.value || "").trim();
     };
-    const subject = getH(first, "Subject");
+    const subject = repairMojibake(getH(first, "Subject"));
     const from = getH(last, "From");
     let date = getH(last, "Date");
     if (last?.internalDate) {

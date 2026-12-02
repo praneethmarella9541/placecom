@@ -1,5 +1,6 @@
 "use client";
 
+import { repairMojibake } from "@/lib/mime-subject";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -922,7 +923,7 @@ function MessageBubble({
           <div className="scrollbar-thin flex-1 overflow-y-auto px-6 py-5 md:px-12 md:py-8">
             <div className="mx-auto max-w-[860px]">
               <h2 className="mb-4 text-[18px] font-semibold text-[var(--color-text)]">
-                {m.subject || "(no subject)"}
+                {repairMojibake(m.subject) || "(no subject)"}
               </h2>
               {bodyContent}
             </div>
@@ -5079,7 +5080,7 @@ export default function InboxPage() {
     setComposeTo(to);
     setComposeCc(cc);
     setComposeBcc("");
-    setComposeSubject(replySubject(last.subject || ""));
+    setComposeSubject(replySubject(repairMojibake(last.subject || "")));
     setComposeBody("");
     resetComposeFiles();
     setComposeDraftId(null);
@@ -6931,9 +6932,9 @@ export default function InboxPage() {
                         <p className="min-w-0 truncate pl-5 text-[13px] text-[var(--color-text-muted)]">
                           <span className={isUnread ? "font-semibold text-[var(--color-text)]" : undefined}>
                             {searchHighlight.length > 0 ? (
-                              <SearchHighlight text={t.pending ? "Loading…" : t.subject || "(no subject)"} terms={searchHighlight} />
+                              <SearchHighlight text={t.pending ? "Loading…" : repairMojibake(t.subject) || "(no subject)"} terms={searchHighlight} />
                             ) : (
-                              t.pending ? "Loading…" : t.subject || "(no subject)"
+                              t.pending ? "Loading…" : repairMojibake(t.subject) || "(no subject)"
                             )}
                           </span>
                           {t.snippet ? (
@@ -7022,9 +7023,9 @@ export default function InboxPage() {
                             <span className="min-w-0 flex-1 truncate text-[12.5px]">
                               <span className={cn(isUnread ? "font-semibold text-[var(--color-text)]" : "text-[var(--color-text-muted)]")}>
                                 {searchHighlight.length > 0 ? (
-                                  <SearchHighlight text={t.pending ? "Loading…" : t.subject || "(no subject)"} terms={searchHighlight} />
+                                  <SearchHighlight text={t.pending ? "Loading…" : repairMojibake(t.subject) || "(no subject)"} terms={searchHighlight} />
                                 ) : (
-                                  t.pending ? "Loading…" : t.subject || "(no subject)"
+                                  t.pending ? "Loading…" : repairMojibake(t.subject) || "(no subject)"
                                 )}
                               </span>
                               {t.snippet ? (
@@ -7233,7 +7234,7 @@ export default function InboxPage() {
                   </p>
                   <div className="flex items-center gap-2 px-2 md:px-0">
                     <h2 className="font-display min-w-0 flex-1 text-[20px] font-bold leading-snug tracking-tight text-[var(--color-text)] md:text-[22px]">
-                      {messages[0]?.subject || "(no subject)"}
+                      {repairMojibake(messages[0]?.subject ?? "") || "(no subject)"}
                     </h2>
                     {messages.length > 1 && (
                       <span className="shrink-0 rounded-full bg-[var(--color-surface-offset)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-faint)]">

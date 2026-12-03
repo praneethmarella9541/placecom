@@ -30,6 +30,7 @@ import {
   hydrateThreadMetaFromStore,
   type StoredMetaItem,
 } from "@/lib/gmail-thread-meta-store";
+import { gmailArrivalIso, gmailArrivalMs } from "@/lib/gmail-arrival-time";
 
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 
@@ -42,6 +43,13 @@ export type ThreadListItem = {
   subject: string;
   from: string;
   date: string;
+  /**
+   * Arrival time of the last message in the thread that carries INBOX — what
+   * Gmail's Inbox (and its category tabs) shows and ranks a conversation by, so
+   * a reply you sent doesn't change it. "" when no message is in the Inbox.
+   * Absent on rows cached before this field existed.
+   */
+  inboxDate?: string;
   historyId?: string;
   /** Each distinct sender's From header in the thread, oldest first — for the "me, raghu" label. */
   participants?: string[];
@@ -241,9 +249,14 @@ export async function listDraftsPage(
 
 /**
  * Map CATEGORY_* label ids → Gmail search query terms.
- * Gmail threads in "Primary" don't always carry the CATEGORY_PERSONAL label
- * themselves — so filtering by labelIds=CATEGORY_PERSONAL excludes them.
- * Using `category:primary` in the `q` param correctly matches Gmail's own tab.
+ * Gmail's tabs are not the CATEGORY_* labels: of the 50 threads Gmail showed in
+ * one mailbox's Primary tab, 45 carried CATEGORY_UPDATES and not
+ * CATEGORY_PERSONAL, so `labelIds=CATEGORY_PERSONAL` lists a different set of
+ * threads. Only the `category:primary` search matches Gmail's own tab.
+ *
+ * Known cost: a search ranks threads by when they *started*, not by latest
+ * Inbox activity as Gmail's tab does, so a long-running thread with a new
+ * message can sit pages deeper than in Gmail.
  */
 const CATEGORY_LABEL_TO_QUERY: Record<string, string> = {
   CATEGORY_PERSONAL:   "category:primary",
@@ -288,11 +301,10 @@ function deriveThreadMeta(td: RawThreadMessages): ThreadMeta {
     );
     return (h?.value || "").trim();
   };
-  let date = getH(last, "Date");
-  if (last?.internalDate) {
-    const ms = parseInt(last.internalDate, 10);
-    if (!Number.isNaN(ms)) date = new Date(ms).toISOString();
-  }
+  // Dates are arrival times, as Gmail's list shows them (lib/gmail-arrival-time.ts).
+  const date = gmailArrivalIso(last?.id, last?.internalDate) || getH(last, "Date");
+  const lastInbox = [...msgs].reverse().find((m) => (m.labelIds ?? []).includes("INBOX"));
+  const inboxDate = lastInbox ? gmailArrivalIso(lastInbox.id, lastInbox.internalDate) || getH(lastInbox, "Date") : "";
   const allLabelIds = Array.from(new Set(msgs.flatMap((m) => m.labelIds ?? [])));
   // hasAttachments — any message whose top-level Content-Type starts with
   // multipart/mixed (Gmail's signal for "has attachments").
@@ -318,6 +330,7 @@ function deriveThreadMeta(td: RawThreadMessages): ThreadMeta {
     subject: repairMojibake(getH(first, "Subject")),
     from: getH(last, "From"),
     date,
+    inboxDate,
     // Strip folder-state labels — the row's folder tab already conveys this.
     labelIds: allLabelIds.filter((id) => !FOLDER_LABELS_FOR_CHIPS.has(id)),
     unread: allLabelIds.includes("UNREAD"),
@@ -553,6 +566,208 @@ export async function countThreadsUpTo(
   return { count, capped: false };
 }
 
+/**
+ * Category tabs, in Gmail's order.
+ *
+ * Which threads are in a tab is only answered by a `category:primary` search
+ * (the CATEGORY_* labels don't match Gmail's tabs), but a search ranks threads
+ * by when they *started*: a conversation begun on 29 Nov with a new message on
+ * 2 Dec sat at #101 of Primary, where Gmail shows it at #44. Gmail's tabs are
+ * ordered by each thread's last Inbox arrival, which only a thread's own
+ * messages tell (row `inboxDate`).
+ *
+ * So a page is built from a time window instead of Gmail's page token:
+ *   1. List the ids of every tab thread with activity between `from` and the
+ *      cursor (`after:` / `before:` search terms; ids only, cheap).
+ *   2. Load their rows (mostly cached) and keep those whose Inbox date falls in
+ *      the window. Every thread whose Inbox date is in the window is in that
+ *      list, so if at least a page of them is, the newest of them are exactly
+ *      the page Gmail shows.
+ *   3. Too few: widen the window, sized from how many it found, and repeat.
+ * The next page's token is a cursor: the last row's Inbox date and id.
+ */
+const RECENCY_TOKEN_PREFIX = "nc1.";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FIRST_WINDOW_MS = 2 * DAY_MS;
+/** Wide enough to hold any mailbox's whole history: a window this size ends the list. */
+const MAX_WINDOW_MS = 30 * 365 * DAY_MS;
+/** Ids listed per window at most; past this the window is cut short (logged). */
+const MAX_WINDOW_IDS = 1500;
+
+type RecencyCursor = { t: number; id: string };
+
+function isRecencyToken(token: string): boolean {
+  return token.startsWith(RECENCY_TOKEN_PREFIX);
+}
+
+function encodeRecencyToken(c: RecencyCursor): string {
+  return RECENCY_TOKEN_PREFIX + Buffer.from(JSON.stringify(c)).toString("base64url");
+}
+
+function decodeRecencyToken(token: string | undefined): RecencyCursor | undefined {
+  if (!token || !isRecencyToken(token)) return undefined;
+  try {
+    const c = JSON.parse(Buffer.from(token.slice(RECENCY_TOKEN_PREFIX.length), "base64url").toString()) as RecencyCursor;
+    return Number.isFinite(c.t) && typeof c.id === "string" ? c : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function listCategoryPageByRecency(
+  accessToken: string,
+  options: {
+    folder: ThreadListFolder;
+    labelId?: string;
+    maxResults: number;
+    pageToken?: string;
+    mailboxKey?: string;
+    priority?: GmailPriority;
+    signal?: AbortSignal;
+    shouldContinue?: (remaining: { id: string; historyId?: string }[]) => Promise<boolean>;
+    logLabel?: string;
+    labels: string[];
+    q: string;
+    startedAt: number;
+  }
+): Promise<ThreadListPage> {
+  const pageSize = Math.min(Math.max(options.maxResults, 1), 100);
+  const cursor = decodeRecencyToken(options.pageToken);
+  const until = cursor?.t ?? Date.now();
+  const beforeTerm = cursor ? `before:${Math.floor(cursor.t / 1000) + 1}` : "";
+  // The tab's date for a row: its last Inbox arrival (rows cached before that
+  // field existed fall back to their latest message).
+  const keyMs = (r: ThreadListItem) => Date.parse(r.inboxDate || r.date) || 0;
+  const newerFirst = (a: ThreadListItem, b: ThreadListItem) =>
+    keyMs(b) - keyMs(a) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+  const pastCursor = (r: ThreadListItem) =>
+    !cursor || keyMs(r) < cursor.t || (keyMs(r) === cursor.t && r.id < cursor.id);
+
+  const rowsById = new Map<string, ThreadListItem>();
+  const saver = createThreadMetaSaver(options.mailboxKey);
+  let listMs = 0;
+  let storeMs = 0;
+  let rowsMs = 0;
+  let listed = 0;
+  let windows = 0;
+  let windowMs = FIRST_WINDOW_MS;
+
+  try {
+    for (;;) {
+      windows++;
+      const from = Math.max(0, until - windowMs);
+      const q = [options.q, `after:${Math.floor(from / 1000)}`, beforeTerm].filter(Boolean).join(" ");
+
+      // 1. Ids (and snippet/historyId) of every tab thread active in the window.
+      const listStartedAt = Date.now();
+      const raw: { id: string; snippet?: string; historyId?: string }[] = [];
+      let gmailToken: string | undefined;
+      let cutShort = false;
+      do {
+        const params = new URLSearchParams({
+          maxResults: "500",
+          q,
+          fields: "nextPageToken,threads(id,snippet,historyId)",
+        });
+        for (const l of options.labels) params.append("labelIds", l);
+        if (gmailToken) params.set("pageToken", gmailToken);
+        let res: Response;
+        try {
+          res = await fetchGmail(
+            `${GMAIL_API}/threads?${params.toString()}`,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+            { mailboxKey: options.mailboxKey, cost: GMAIL_COST.threadsList, priority: options.priority }
+          );
+        } catch (e) {
+          throw new Error(describeUpstreamFetchError(e, "Gmail API (threads list)"));
+        }
+        if (res.status === 401) {
+          const err = new Error("UNAUTHORIZED") as Error & { code?: string };
+          err.code = "UNAUTHORIZED";
+          throw err;
+        }
+        if (!res.ok) {
+          const text = await res.text();
+          throwIfGmailInsufficientScope(res.status, text);
+          throw new Error(`Gmail threads list ${res.status}: ${text}`);
+        }
+        const data = (await res.json()) as {
+          threads?: { id: string; snippet?: string; historyId?: string }[];
+          nextPageToken?: string;
+        };
+        raw.push(...(data.threads ?? []));
+        gmailToken = data.nextPageToken;
+        if (gmailToken && raw.length >= MAX_WINDOW_IDS) {
+          cutShort = true;
+          break;
+        }
+      } while (gmailToken);
+      listMs += Date.now() - listStartedAt;
+      listed = raw.length;
+
+      // 2. Rows for the threads not loaded by a narrower window already.
+      const fresh = raw.filter((t) => !rowsById.has(t.id));
+      const storeStartedAt = Date.now();
+      await hydrateThreadMetaFromStore(options.mailboxKey, fresh);
+      storeMs += Date.now() - storeStartedAt;
+      const rowsStartedAt = Date.now();
+      const rows = await mapThreadsWithMeta(
+        accessToken,
+        fresh,
+        options.mailboxKey,
+        options.priority,
+        undefined,
+        options.signal,
+        (item) => saver.add(item),
+        options.shouldContinue
+      );
+      rowsMs += Date.now() - rowsStartedAt;
+      // Fewer rows than asked for: a background warm-up was told to stop (shouldContinue).
+      const stopped = rows.length < fresh.length;
+      for (const r of rows) rowsById.set(r.id, { ...r, date: r.inboxDate || r.date });
+
+      const inWindow = [...rowsById.values()].filter((r) => pastCursor(r) && keyMs(r) >= from);
+      const reachedStart = windowMs >= MAX_WINDOW_MS;
+      if (cutShort) {
+        console.warn(
+          `[mail-tab] ${options.labelId}: over ${MAX_WINDOW_IDS} threads in a ${Math.round(windowMs / DAY_MS)}-day window — page may be incomplete`
+        );
+      }
+
+      // 3. A full page (or the whole history) — done.
+      if (inWindow.length >= pageSize || reachedStart || cutShort || stopped || options.signal?.aborted) {
+        inWindow.sort(newerFirst);
+        const page = inWindow.slice(0, pageSize);
+        const last = page[page.length - 1];
+        const more = inWindow.length > pageSize || (!reachedStart && page.length > 0);
+        console.log(
+          `[${options.logLabel ?? "mail-tab"}] inbox/${options.labelId} windows=${windows} ` +
+            `span=${Math.round(windowMs / DAY_MS)}d listed=${listed} loaded=${rowsById.size} shown=${page.length} ` +
+            `list=${listMs}ms store=${storeMs}ms rows=${rowsMs}ms gmail=${saver.count}`
+        );
+        return {
+          threads: page,
+          nextPageToken: more && last ? encodeRecencyToken({ t: keyMs(last), id: last.id }) : undefined,
+          timings: { listMs, storeMs, rowsMs },
+        };
+      }
+
+      // Too few: widen, sized from what this window held (x2 to x8), so the next
+      // window lands near a page without loading far more threads than needed.
+      const found = Math.max(inWindow.length, 1);
+      const factor = Math.min(8, Math.max(2, Math.ceil((pageSize * 1.3) / found)));
+      windowMs = Math.min(MAX_WINDOW_MS, windowMs * factor);
+    }
+  } finally {
+    const finalSave = saver.done();
+    try {
+      waitUntil(finalSave);
+    } catch {
+      /* not on Vercel — the promise just runs on */
+    }
+  }
+}
+
 export async function listThreadsPage(
   accessToken: string,
   options: {
@@ -585,6 +800,19 @@ export async function listThreadsPage(
 ): Promise<ThreadListPage> {
   const startedAt = Date.now();
   const { rawUserQ, isSearch, labels, q } = buildThreadListQuery(options);
+
+  // Inbox category tabs (Primary, Promotions, …) are paged by latest Inbox
+  // arrival, the way Gmail orders them — see listCategoryPageByRecency. A Gmail
+  // page token (from a list cached before this existed) takes the old path once.
+  if (
+    !isSearch &&
+    options.folder === "inbox" &&
+    options.labelId &&
+    CATEGORY_LABEL_TO_QUERY[options.labelId] &&
+    (!options.pageToken || isRecencyToken(options.pageToken))
+  ) {
+    return listCategoryPageByRecency(accessToken, { ...options, labels, q, startedAt });
+  }
 
   // For pure `from:X` queries, also run a supplemental full-text search for
   // the person's email address. This catches Google notification emails
@@ -693,12 +921,22 @@ export async function listThreadsPage(
   // Where a cold page's time goes, summed over the rows fetched from Gmail (see the [mail-cold] log below).
   const cold = { calls: 0, sharedMs: 0, localMs: 0, httpMs: 0, totalMs: 0, maxTotalMs: 0, attempts: 0, backoffMs: 0 };
 
-  const threads: ThreadListItem[] = await mapThreadsWithMeta(
+  // The Inbox and its category tabs show each conversation's last *Inbox* arrival,
+  // as Gmail does, so a reply you sent doesn't change the date (or, with the sort
+  // below, the position). Other views (Sent, All mail, label views) show the
+  // latest message. Rows cached before `inboxDate` existed keep their date.
+  const inboxView =
+    !isSearch && options.folder === "inbox" && (!options.labelId || options.labelId.startsWith("CATEGORY_"));
+  const forView = (row: ThreadListItem): ThreadListItem =>
+    inboxView && row.inboxDate ? { ...row, date: row.inboxDate } : row;
+  const onRow = options.onRow;
+
+  const threads: ThreadListItem[] = (await mapThreadsWithMeta(
     accessToken,
     rawThreads,
     options.mailboxKey,
     options.priority,
-    options.onRow,
+    onRow ? (row) => onRow(forView(row)) : undefined,
     options.signal,
     (item) => saver.add(item),
     options.shouldContinue,
@@ -712,7 +950,7 @@ export async function listThreadsPage(
       cold.attempts += t.attempts;
       cold.backoffMs += t.backoffMs;
     }
-  );
+  )).map(forView);
   const rowsMs = Date.now() - rowsStartedAt;
   // Rows were saved in batches as they arrived; the last partial batch is saved after the page
   // is returned, not before — the rows are already on screen, and this write is a database
@@ -750,15 +988,12 @@ export async function listThreadsPage(
   );
 
   // Gmail's own order (from data.threads above) ranks a thread by when it last
-  // touched the requested label — for the Inbox tab, that's "last INBOX
-  // arrival". The date shown on each row, though, is the last message in the
-  // *whole* thread regardless of label (fetched above, unfiltered) — so a
-  // thread you replied to (landing in Sent, not Inbox) can display a newer
-  // date than a thread ranked above it, and the list visibly isn't sorted by
-  // what it shows. Re-sorting by that same displayed date makes the list
-  // internally consistent; it can't fix Gmail's own ranking upstream (real
-  // Gmail has the identical quirk), only stop this view from contradicting
-  // itself. Threads whose date lookup failed (empty string) sort last rather
+  // touched the requested label — for the Inbox tabs, "last INBOX arrival",
+  // which is now also the date shown (forView). So this sort normally leaves
+  // Gmail's order as it is; it only settles near-ties and views whose shown date
+  // is the latest message (Sent, All mail), so the list never contradicts the
+  // dates on it. It can only reorder within a page, never move a thread between
+  // pages. Threads whose date lookup failed (empty string) sort last rather
   // than to the top, which an empty-string compare would otherwise do.
   const dateMs = (d: string) => {
     // Usually ISO (internalDate was present, above) but falls back to the raw
@@ -994,11 +1229,9 @@ export async function getThreadMessages(
   };
 
   const rawMsgs = data.messages || [];
-  const sorted = [...rawMsgs].sort((a, b) => {
-    const ta = parseInt(a.internalDate || "0", 10);
-    const tb = parseInt(b.internalDate || "0", 10);
-    return ta - tb;
-  });
+  // Arrival time, the same clock the list uses (lib/gmail-arrival-time.ts).
+  const arrival = (m: (typeof rawMsgs)[number]) => gmailArrivalMs(m.id, m.internalDate) ?? 0;
+  const sorted = [...rawMsgs].sort((a, b) => arrival(a) - arrival(b));
 
   // Collect union of all label ids across messages — extract here so the
   // route doesn't need a second Gmail round-trip to get them.
@@ -1020,11 +1253,7 @@ export async function getThreadMessages(
     const bcc = getHeader(headers, "Bcc");
     const dateHeader = getHeader(headers, "Date");
     const messageIdHeader = getHeader(headers, "Message-ID");
-    let date = dateHeader;
-    if (m.internalDate) {
-      const ms = parseInt(m.internalDate, 10);
-      if (!Number.isNaN(ms)) date = new Date(ms).toISOString();
-    }
+    const date = gmailArrivalIso(m.id, m.internalDate) || dateHeader;
     const body = collectParts(payload, "text/plain").join("\n\n").trim();
     const bodyHtml = collectParts(payload, "text/html").join("").trim();
     const attachments = collectAttachments(payload, m.id);

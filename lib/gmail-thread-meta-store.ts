@@ -39,6 +39,8 @@ type Row = {
   subject: string;
   from_header: string;
   last_date: string;
+  /** NULL on rows written before migration 0084 — those are treated as a miss. */
+  inbox_date: string | null;
   label_ids: string[];
   unread: boolean;
   starred: boolean;
@@ -59,6 +61,13 @@ function fail(e: unknown, what: string): void {
     console.warn(`[thread-meta-store] ${TABLE} is missing — skipping the shared store until restart (apply migration 0072).`);
     return;
   }
+  // The table predates the inbox_date column. Skip the store rather than fail every
+  // read, which would send every row to Gmail on every page load.
+  if (code === "42703" || code === "PGRST204" || /inbox_date/i.test(msg)) {
+    unavailable = true;
+    console.warn(`[thread-meta-store] ${TABLE}.inbox_date is missing — skipping the shared store until restart (apply migration 0084).`);
+    return;
+  }
   if (Date.now() - lastWarnAt > 60_000) {
     lastWarnAt = Date.now();
     console.warn(`[thread-meta-store] ${what} failed: ${msg}`);
@@ -71,6 +80,7 @@ function rowToMeta(r: Row): ThreadMeta {
     subject: repairMojibake(r.subject),
     from: r.from_header,
     date: r.last_date,
+    inboxDate: r.inbox_date ?? undefined,
     labelIds: r.label_ids ?? [],
     unread: r.unread,
     starred: r.starred,
@@ -90,6 +100,7 @@ function metaToRow(mailbox: string, it: StoredMetaItem) {
     subject: repairMojibake(m.subject ?? ""),
     from_header: m.from ?? "",
     last_date: m.date ?? "",
+    inbox_date: m.inboxDate ?? "",
     label_ids: m.labelIds ?? [],
     unread: Boolean(m.unread),
     starred: Boolean(m.starred),
@@ -123,7 +134,7 @@ export async function hydrateThreadMetaFromStore(
       const { data, error } = await svc
         .from(TABLE)
         .select(
-          "thread_id, history_id, subject, from_header, last_date, label_ids, unread, starred, important, has_attachments, participants, message_count"
+          "thread_id, history_id, subject, from_header, last_date, inbox_date, label_ids, unread, starred, important, has_attachments, participants, message_count"
         )
         .eq("mailbox_owner_id", mailboxKey)
         .in("thread_id", ids.slice(i, i + IN_CHUNK))
@@ -131,6 +142,8 @@ export async function hydrateThreadMetaFromStore(
       if (error) throw error;
       for (const r of (data ?? []) as Row[]) {
         if (wanted.get(r.thread_id) !== r.history_id) continue; // thread changed since — a miss
+        // Written before migration 0084: old-style dates and no inbox date — refetch once.
+        if (r.inbox_date === null) continue;
         setCachedThreadMeta(mailboxKey, r.thread_id, r.history_id, rowToMeta(r));
         hits++;
       }

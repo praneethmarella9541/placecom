@@ -113,7 +113,12 @@ export default function HomePage() {
         scopes: GOOGLE_OAUTH_SCOPES,
         queryParams: {
           access_type: "offline",
-          include_granted_scopes: "true",
+          // Must stay "false". "true" makes Google fold every scope the user
+          // ever granted this client into the new token — including scopes we
+          // have since dropped (gmail.send, calendar.readonly, calendar), which
+          // are no longer verified — and Google then shows the "unverified app"
+          // screen. Request exactly GOOGLE_OAUTH_SCOPES and nothing else.
+          include_granted_scopes: "false",
           // 'consent' forces Google to re-issue a refresh_token. 'select_account'
           // skips the consent screen and Google then omits the refresh_token on
           // subsequent sign-ins — which is why long-lived sessions break.

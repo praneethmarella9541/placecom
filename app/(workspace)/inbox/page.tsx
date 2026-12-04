@@ -6542,7 +6542,7 @@ export default function InboxPage() {
         )}
         style={{ width: sidebarCollapsed ? COLLAPSED_PANE_W : sidebarWidth }}
       >
-        {/* Compose + Refresh — Gmail pill compose button */}
+        {/* Compose — Gmail pill button. Refresh lives in the list toolbar, as in Gmail. */}
         <div className="flex items-center gap-2 px-3 py-2">
           <button
             data-testid="inbox-compose-btn"
@@ -6552,15 +6552,6 @@ export default function InboxPage() {
           >
             <PencilLine className="h-[18px] w-[18px] shrink-0" strokeWidth={2} />
             {titleCase("Compose")}
-          </button>
-          <button
-            data-testid="inbox-refresh-btn"
-            type="button"
-            onClick={() => void handleMailListRefresh()}
-            className="btn-ghost flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full p-0 text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
-            title={titleCase("Refresh")}
-          >
-            <IconRefresh className={cn("h-[18px] w-[18px]", listRefreshing && "animate-spin")} />
           </button>
         </div>
 
@@ -7016,6 +7007,7 @@ export default function InboxPage() {
                   </>
                 ) : (
                   <button
+                    data-testid="inbox-refresh-btn"
                     type="button"
                     onClick={() => void handleMailListRefresh()}
                     className="ml-2 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface-offset)] hover:text-[var(--color-text)]"
@@ -7472,11 +7464,9 @@ export default function InboxPage() {
                         {messages.length}
                       </span>
                     )}
-                    <ThreadActionsMenu
-                      onReply={() => openReply("reply")}
-                      onReplyAll={lastMessageHasReplyAll ? () => openReply("replyAll") : undefined}
-                      onForward={() => openForward()}
-                    />
+                    {/* No ⋮ here: Reply / Reply all / Forward live on each message's
+                        own menu, as in Gmail, so a second menu by the subject only
+                        duplicated them. */}
                   </div>
                   {(openThreadLabelSelected.size > 0 || threadLabelIds.length > 0) && (
                     <div className="mt-1.5 flex flex-wrap gap-1">

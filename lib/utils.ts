@@ -17,13 +17,22 @@ export function truncateChars(text: string, maxLen: number): string {
   return `${text.slice(0, maxLen).trimEnd()}…`;
 }
 
+/**
+ * A time in 12-hour form, the way Gmail shows it: "1:58 PM", never "13:58".
+ * Some locales (en-GB, en-IN) write the suffix as "pm", so it is upper-cased.
+ */
+export function formatTime12h(d: Date): string {
+  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", hour12: true })
+    .format(d)
+    .replace(/\b([ap])\.?\s?m\.?(?=$|\s)/i, (_, x: string) => `${x.toUpperCase()}M`);
+}
+
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
   try {
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(new Date(iso));
+    const d = new Date(iso);
+    const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(d);
+    return `${day}, ${formatTime12h(d)}`;
   } catch {
     return iso;
   }
@@ -40,7 +49,7 @@ export function formatMailListDate(iso: string | null | undefined, now: Date = n
   if (Number.isNaN(d.getTime())) return "";
   try {
     if (d.toDateString() === now.toDateString()) {
-      return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(d);
+      return formatTime12h(d);
     }
     if (d.getFullYear() === now.getFullYear()) {
       return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(d);
@@ -65,7 +74,7 @@ export function formatMessageHeaderDate(iso: string | null | undefined, now: Dat
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   try {
-    const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(d);
+    const time = formatTime12h(d);
     const ageMs = Math.max(0, now.getTime() - d.getTime());
     const minutes = Math.floor(ageMs / 60_000);
     const hours = Math.floor(minutes / 60);

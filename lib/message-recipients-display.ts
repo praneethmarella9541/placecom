@@ -67,3 +67,42 @@ export function formatMessageRecipientsLine(msg: {
   if (bcc.value) parts.push({ label: "bcc", ...bcc });
   return parts;
 }
+
+/**
+ * Gmail's recipient summary under a message's sender: "to me, rupay" — To and CC
+ * together, your own address as "me", anyone else by the first word of their
+ * name, or the part before the @ when the header has no name; BCC follows as
+ * "bcc: …". `title` carries the full addresses for hover, and the details popover
+ * (formatMessageRecipientsLine) still shows To and CC separately.
+ */
+export function formatRecipientSummary(
+  msg: { to?: string; cc?: string; bcc?: string },
+  myEmail?: string | null
+): { text: string; title: string } {
+  const me = (myEmail ?? "").trim().toLowerCase();
+  const label = (entry: string): string => {
+    const email = emailFromEntry(entry);
+    if (me && email.toLowerCase() === me) return "me";
+    const name = entry.match(/^"?([^"<]*?)"?\s*</)?.[1]?.trim() ?? "";
+    if (name && !name.includes("@")) return name.split(/\s+/)[0]!;
+    return shortLabel(entry);
+  };
+  const seen = new Set<string>();
+  const unique = (raw: string | undefined) =>
+    splitAddressEntries(raw ?? "").filter((e) => {
+      const key = (emailFromEntry(e) || e).toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  const visible = [...unique(msg.to), ...unique(msg.cc)];
+  const hidden = unique(msg.bcc);
+  const text = [
+    visible.length ? `to ${visible.map(label).join(", ")}` : "",
+    hidden.length ? `bcc: ${hidden.map(label).join(", ")}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const title = [...visible, ...hidden].map(fullAddress).join(", ");
+  return { text, title };
+}

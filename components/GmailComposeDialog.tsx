@@ -3,7 +3,7 @@
 import { sanitizeHtml } from "@/lib/sanitize-html";
 import { createPortal } from "react-dom";
 import { useRef, useState, useCallback, useEffect } from "react";
-import { Minus, Maximize, Minimize, Maximize2, Eye, Mails } from "lucide-react";
+import { Minus, Maximize, Minimize, Maximize2, Eye, Mails, ExternalLink } from "lucide-react";
 import { RecipientField, type RecipientSuggestion } from "@/components/RecipientField";
 import {
   COMPOSE_MODAL_SIZE,
@@ -67,10 +67,17 @@ export type GmailComposeDialogProps = {
   onDismissComposeError?: () => void;
 
   /**
-   * "docked" keeps the Gmail bottom-right window (the in-thread reply
-   * composer). "centered" is the standalone Compose modal.
+   * "docked" keeps the Gmail bottom-right window. "centered" is the standalone
+   * Compose modal. "inline" renders inside the conversation, under the message
+   * being replied to (Gmail's in-thread reply) — into `inlineContainer`; while
+   * that element isn't there yet, or once minimized / full screen, it falls
+   * back to the docked window.
    */
-  placement?: "docked" | "centered";
+  placement?: "docked" | "centered" | "inline";
+  /** Where an inline compose renders (a slot in the open conversation). */
+  inlineContainer?: HTMLElement | null;
+  /** Inline only: move the reply out of the conversation into the floating window. */
+  onPopOut?: () => void;
   /** Merge variables offered by the body editor's `{` picker. */
   variables?: ComposeVariable[];
   /** How subject/body placeholders outside `variables` are drawn. */
@@ -209,6 +216,8 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
     composeErrorTitle,
     onDismissComposeError,
     placement = "docked",
+    inlineContainer,
+    onPopOut,
     variables,
     unknownPlaceholders,
     onVariableBlocked,
@@ -238,6 +247,7 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
   } = props;
 
   const centered = placement === "centered";
+  const inline = placement === "inline" && !!inlineContainer && !minimized && !fullscreen;
   const reviewing = !!review;
   // Gmail's sending limit turns Send off. Scheduling stays available: that mail goes out later.
   const sendBlocked = useSendBlocked(open && !minimized, composeError);
@@ -321,13 +331,16 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
   }, [fullscreen]);
 
   if (!open || typeof document === "undefined") return null;
+  // Inline, but its slot in the conversation hasn't mounted yet (the render right
+  // after Reply was clicked): wait a frame rather than flash the floating window.
+  if (placement === "inline" && !inlineContainer && !minimized && !fullscreen) return null;
 
   const fieldGroupClass =
     "[&_[role=group]]:min-h-[36px] [&_[role=group]]:rounded-none [&_[role=group]]:border-0 [&_[role=group]]:bg-transparent [&_[role=group]]:px-0 [&_[role=group]]:py-1 [&_[role=group]]:shadow-none [&_[role=group]]:focus-within:border-transparent [&_[role=group]]:focus-within:shadow-none [&_[role=group]]:focus-within:ring-0";
 
   return createPortal(
     <>
-      {!minimized ? (
+      {!minimized && !inline ? (
         <button
           type="button"
           className={cn(
@@ -382,8 +395,17 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
         <div
           data-compose-dialog
           className={cn(
-            "fixed z-[999] flex flex-col overflow-hidden bg-white text-[#202124] [color-scheme:light]",
-            fullscreen
+            "flex flex-col overflow-hidden bg-white text-[#202124] [color-scheme:light]",
+            !inline && "fixed z-[999]",
+            inline
+              ? cn(
+                  // In the conversation, in flow under the message it answers — Gmail's
+                  // card with a soft shadow, as wide as the messages.
+                  "relative w-full rounded-xl border",
+                  GMAIL_COMPOSE_DIALOG_BORDER,
+                  "shadow-[0_1px_2px_rgba(60,64,67,0.3),0_2px_6px_2px_rgba(60,64,67,0.15)]"
+                )
+              : fullscreen
               ? cn("left-[2.5%] right-[2.5%] top-[2.5%] bottom-[2.5%] rounded-lg border", GMAIL_COMPOSE_DIALOG_BORDER, "shadow-[0_24px_48px_rgba(60,64,67,0.3)]")
               : centered
               ? cn(
@@ -401,7 +423,7 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
                 )
           )}
           style={
-            !fullscreen
+            !fullscreen && !inline
               ? centered
                 ? // Always the mass-sending width, recipient rail or not, so switching mass
                   // sending on or off never resizes the window. Shared with the templates modal.
@@ -418,13 +440,13 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
                   } as React.CSSProperties
               : undefined
           }
-          role="dialog"
-          aria-modal="true"
+          role={inline ? "region" : "dialog"}
+          aria-modal={inline ? undefined : "true"}
           aria-label={windowTitle}
         >
           {/* Edge-drag resize is docked-only — a centered modal is positioned
               by transform, so dragging an edge would fight the centering. */}
-          {!fullscreen && !centered && (
+          {!fullscreen && !centered && !inline && (
             <>
               <div
                 className="absolute top-0 left-0 right-0 h-1 cursor-n-resize z-10 hidden lg:block"
@@ -452,26 +474,42 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
             )}
             <div className="min-w-0 flex-1" />
             <ComposeDraftSaveIndicator status={draftSaveStatus} className="mr-1 flex" />
-            <button
-              type="button"
-              onClick={onMinimize}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#444746] hover:bg-[#f1f3f4]"
-              title={titleCase("Minimize")}
-            >
-              <Minus className="h-4 w-4" strokeWidth={2} />
-            </button>
-            <button
-              type="button"
-              onClick={onToggleFullscreen}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#444746] hover:bg-[#f1f3f4]"
-              title={fullscreen ? titleCase("Exit full screen") : titleCase("Full screen")}
-            >
-              {fullscreen ? (
-                <Minimize className="h-4 w-4" strokeWidth={2} />
-              ) : (
-                <Maximize className="h-4 w-4" strokeWidth={2} />
-              )}
-            </button>
+            {inline ? (
+              onPopOut && (
+                <button
+                  type="button"
+                  onClick={onPopOut}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#444746] hover:bg-[#f1f3f4]"
+                  title={titleCase("Pop out reply")}
+                  aria-label={titleCase("Pop out reply")}
+                >
+                  <ExternalLink className="h-4 w-4" strokeWidth={2} />
+                </button>
+              )
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onMinimize}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#444746] hover:bg-[#f1f3f4]"
+                  title={titleCase("Minimize")}
+                >
+                  <Minus className="h-4 w-4" strokeWidth={2} />
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#444746] hover:bg-[#f1f3f4]"
+                  title={fullscreen ? titleCase("Exit full screen") : titleCase("Full screen")}
+                >
+                  {fullscreen ? (
+                    <Minimize className="h-4 w-4" strokeWidth={2} />
+                  ) : (
+                    <Maximize className="h-4 w-4" strokeWidth={2} />
+                  )}
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -487,7 +525,7 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
           {/* Attachments sit outside the scrolling area, pinned to the bottom of
               the column — on the review screen the whole mail scrolls above
               them, and they would otherwise ride along wherever it ends. */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white max-lg:min-h-[380px]">
+          <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-white", inline ? "min-h-[260px]" : "max-lg:min-h-[380px]")}>
           <div className="scrollbar-thin flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
 
             {/* Read-only sender identity. Sends always go from the connected
@@ -638,7 +676,7 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
               scheduleStepEditor
             ) : (
             <>
-            {showSubject && (
+            {showSubject && !inline && (
               <div className="flex items-center gap-2 border-b border-[#f1f3f4] px-3 py-2.5">
                 {reviewing ? (
                   <>
@@ -822,6 +860,6 @@ export function GmailComposeDialog(props: GmailComposeDialogProps) {
         />
       ) : null}
     </>,
-    document.body
+    inline && inlineContainer ? inlineContainer : document.body
   );
 }

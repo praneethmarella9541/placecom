@@ -9,7 +9,8 @@ const replyActionClass =
 
 type GmailInlineReplyProps = {
   onStartReply: () => void;
-  onStartReplyAll: () => void;
+  /** Omit when Reply all would reach nobody Reply doesn't — Gmail hides it then. */
+  onStartReplyAll?: () => void;
   onForward: () => void;
 };
 
@@ -25,10 +26,12 @@ export function GmailInlineReply({
         <IconReply className="h-[18px] w-[18px] shrink-0 text-[var(--color-text-faint)]" />
         <span>{titleCase("Reply")}</span>
       </button>
-      <button type="button" onClick={onStartReplyAll} className={replyActionClass}>
-        <IconReplyAll className="h-[18px] w-[18px] shrink-0 text-[var(--color-text-faint)]" />
-        <span>{titleCase("Reply all")}</span>
-      </button>
+      {onStartReplyAll && (
+        <button type="button" onClick={onStartReplyAll} className={replyActionClass}>
+          <IconReplyAll className="h-[18px] w-[18px] shrink-0 text-[var(--color-text-faint)]" />
+          <span>{titleCase("Reply all")}</span>
+        </button>
+      )}
       <button type="button" onClick={onForward} className={replyActionClass}>
         <IconForward className="h-[18px] w-[18px] shrink-0 text-[var(--color-text-faint)]" />
         <span>{titleCase("Forward")}</span>

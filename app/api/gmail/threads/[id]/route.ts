@@ -27,7 +27,7 @@ export async function GET(
   try {
     // Single Gmail round-trip: format=full already contains labelIds on each
     // message, so getThreadMessages extracts them — no second API call needed.
-    const { messages, labelIds } = await getThreadMessages(auth.accessToken, threadId, {
+    const { messages, labelIds, historyId } = await getThreadMessages(auth.accessToken, threadId, {
       mailboxKey: auth.mailboxOwnerId,
     });
 
@@ -55,7 +55,7 @@ export async function GET(
     );
 
     return NextResponse.json(
-      { threadId, messages, labelIds },
+      { threadId, messages, labelIds, historyId },
       {
         headers: {
           "Cache-Control": "no-store",

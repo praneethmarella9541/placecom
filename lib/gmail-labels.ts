@@ -379,3 +379,51 @@ export async function addMessageLabels(
     throw new Error(`Gmail label sent message ${res.status}: ${text}`);
   }
 }
+
+/**
+ * Add/remove labels on one message (Gmail's messages.modify) — e.g. starring a
+ * single message in a conversation, as Gmail's per-message star does. Returns
+ * that message's labels after the change.
+ */
+export async function modifyMessageLabels(
+  accessToken: string,
+  messageId: string,
+  changes: { add?: string[]; remove?: string[] },
+  opts?: LabelCallOpts
+): Promise<{ labelIds: string[] }> {
+  const body: Record<string, unknown> = {};
+  if (changes.add && changes.add.length > 0) body.addLabelIds = changes.add;
+  if (changes.remove && changes.remove.length > 0) body.removeLabelIds = changes.remove;
+  if (Object.keys(body).length === 0) {
+    return { labelIds: [] };
+  }
+  let res: Response;
+  try {
+    res = await fetchGmail(
+      `${GMAIL_API}/messages/${encodeURIComponent(messageId)}/modify`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      },
+      { mailboxKey: opts?.mailboxKey, cost: GMAIL_COST.messagesModify }
+    );
+  } catch (e) {
+    throw new Error(describeUpstreamFetchError(e, "Gmail API (modify message labels)"));
+  }
+  if (res.status === 401) {
+    const err = new Error("UNAUTHORIZED") as Error & { code?: string };
+    err.code = "UNAUTHORIZED";
+    throw err;
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    throwIfGmailInsufficientScope(res.status, text);
+    throw new Error(`Gmail modify message labels ${res.status}: ${text}`);
+  }
+  const data = (await res.json()) as { labelIds?: string[] };
+  return { labelIds: data.labelIds ?? [] };
+}

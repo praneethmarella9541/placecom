@@ -13,12 +13,14 @@ export function writeSessionInboxUnread(unread: number) {
 }
 
 /**
- * Merge server INBOX unread with the session value. When the API is stale
- * (still 201 after reads), keep the lower session count. When new mail
- * arrives (server > session), adopt the server count.
+ * Merge server INBOX unread with the session value: the server wins. (This used
+ * to keep whichever was lower, to paper over the old search-estimate count that
+ * sat at 201 — but that also meant the badge could never rise when new mail
+ * came in. The server count is now Gmail's own label count, and the caller
+ * already favours the optimistic count for a few seconds after the user's own
+ * read/unread changes.) The session value only fills in before the first fetch.
  */
 export function mergeInboxUnread(serverUnread: number, sessionUnread: number | null): number {
-  if (sessionUnread === null) return serverUnread;
-  if (sessionUnread < serverUnread) return sessionUnread;
+  void sessionUnread;
   return serverUnread;
 }

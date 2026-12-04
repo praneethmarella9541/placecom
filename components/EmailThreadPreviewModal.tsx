@@ -37,7 +37,7 @@ function senderName(from: string): string {
 function replySubject(subject: string): string {
   const trimmed = subject.trim();
   if (!trimmed) return "Re:";
-  return /^re:\s/i.test(trimmed) ? trimmed : `Re: ${trimmed}`;
+  return /^re:/i.test(trimmed) ? trimmed : `Re: ${trimmed}`;
 }
 
 function forwardSubject(subject: string): string {

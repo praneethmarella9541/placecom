@@ -351,7 +351,9 @@ export function MailSearchBar({
           className={cn(
             "relative z-[11] w-full pl-10 text-[16px] text-[var(--color-text)] outline-none transition md:text-[14px]",
             filterOpen
-              ? "h-11 rounded-none border-0 border-b border-[var(--color-border)] bg-white shadow-none focus:border-b-[var(--color-border)] focus:bg-white focus:shadow-none"
+              ? // The top of one card with the options panel below it (Gmail): same height
+                // and width as the closed bar, rounded only on top, divided from the panel.
+                "h-[46px] rounded-b-none rounded-t-[23px] border border-b-[var(--color-border)] border-[var(--color-border)] bg-[var(--color-surface)] shadow-none focus:bg-[var(--color-surface)] focus:shadow-none"
               : "h-[46px] rounded-full border border-transparent bg-[var(--color-surface-2)] focus:border-[var(--color-copper)] focus:bg-[var(--color-surface)] focus:shadow-[0_1px_3px_rgba(20, 18, 14, 0.3)]",
             inputValue.trim() ? "pr-[4.5rem]" : "pr-10",
           )}

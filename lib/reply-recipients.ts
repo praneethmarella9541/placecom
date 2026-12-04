@@ -56,3 +56,19 @@ export function replyRecipients(
   const cc = ccList.filter((a) => !isMe(a) && !inTo.has(a.toLowerCase()));
   return { to: to.join(", "), cc: cc.join(", ") };
 }
+
+/**
+ * Whether Gmail offers "Reply all" for a message: it was addressed to more than one
+ * recipient across To and CC. A newsletter sent just to you, or a one-to-one mail,
+ * gets only Reply. (Gmail's rule, seen on a support reply "to me, cc rupay" whose
+ * CC is the sender's own address: Reply all still shows, so this counts recipients
+ * rather than asking whether Reply all would reach anyone new.)
+ */
+export function replyAllAddsRecipients(
+  last: { to: string; cc: string }
+): boolean {
+  const recipients = new Set(
+    extractAllEmailsFromText(`${last.to || ""}, ${last.cc || ""}`).map((a) => a.toLowerCase())
+  );
+  return recipients.size > 1;
+}

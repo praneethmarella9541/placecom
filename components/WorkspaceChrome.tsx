@@ -51,18 +51,20 @@ function ContentTopbar({
   return (
     <div
       className={cn(
-        "nucleus-backdrop fixed top-0 right-0 z-20 hidden h-14 items-center justify-between gap-4 border-b border-[var(--color-border)] px-6 transition-[left] duration-200 md:flex",
+        "nucleus-backdrop fixed top-0 right-0 z-30 hidden h-14 items-center justify-between gap-4 border-b border-[var(--color-border)] px-6 transition-[left] duration-200 md:flex",
         collapsed ? "left-[72px]" : "left-[220px]",
       )}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         <span className="font-display text-[16px] font-bold tracking-[-0.01em] text-[var(--color-text)]">
           {breadcrumb.group}
         </span>
         <span className="text-[var(--color-hairline)]">/</span>
         <span className="text-[14px] font-medium text-[var(--color-text-muted)]">{breadcrumb.label}</span>
       </div>
-      <div ref={actionsNode} className="flex items-center gap-2.5" />
+      {/* Spans the free width, right-aligned: a page's controls sit at the right
+          as before, and Mail can still lay a wide Gmail-style search bar across it. */}
+      <div ref={actionsNode} className="flex min-w-0 flex-1 items-center justify-end gap-2.5" />
     </div>
   );
 }

@@ -112,13 +112,38 @@ function store(threadId: string, kind: "prefetch" | "open", data: MailThreadCach
   persistMailThreadSessionCache(threadId, data);
 }
 
-export function getCachedThread(threadId: string): MailThreadCachePayload | undefined {
+/**
+ * Whether a cached copy predates a change the list already knows about: the list
+ * row's historyId (from the latest list load) is newer than the copy's. A reply
+ * that arrives after a conversation was cached moves the row's historyId on, so
+ * without this the open view kept showing the old messages for up to 30 minutes
+ * while the row said 5 messages and the view showed 4. A copy saved before
+ * historyId was recorded counts as stale once, when the row has one.
+ */
+export function isThreadCopyStale(data: { historyId?: string }, rowHistoryId?: string): boolean {
+  if (!rowHistoryId) return false;
+  if (!data.historyId) return true;
+  try {
+    return BigInt(rowHistoryId) > BigInt(data.historyId);
+  } catch {
+    return rowHistoryId !== data.historyId;
+  }
+}
+
+/**
+ * The cached body of a thread, if fresh. Pass the list row's historyId to also
+ * reject — and drop — a copy older than what the list shows.
+ */
+export function getCachedThread(threadId: string, rowHistoryId?: string): MailThreadCachePayload | undefined {
   gcThreadCache();
   const open = threadCache.get(cacheKey(threadId, "open"));
-  if (isFresh(open)) return open!.data;
   const prefetch = threadCache.get(cacheKey(threadId, "prefetch"));
-  if (isFresh(prefetch)) return prefetch!.data;
-  return undefined;
+  const hit = isFresh(open) ? open!.data : isFresh(prefetch) ? prefetch!.data : undefined;
+  if (hit && isThreadCopyStale(hit, rowHistoryId)) {
+    invalidateCachedThread(threadId);
+    return undefined;
+  }
+  return hit;
 }
 
 export function prefetchMailThreadIntent(threadId: string): void {
@@ -150,6 +175,7 @@ export function prefetchMailThreadOnce(
       const payload: MailThreadCachePayload = {
         messages: (data.messages ?? []) as Record<string, unknown>[],
         labelIds: data.labelIds ?? [],
+        historyId: data.historyId,
       };
       store(threadId, "prefetch", payload);
       return payload;

@@ -156,7 +156,7 @@ import {
   startMailListAndBodyPrefetchWarm,
 } from "@/lib/mail-thread-prefetch";
 import { isPrefetchPausedAfterBrowserReload } from "@/lib/login-prefetch-session";
-import { ChevronDown, ChevronLeft, ChevronRight, PencilLine, FilePen, Bookmark, Trash2, AlertOctagon, Mail, Maximize2, X as XIcon, Reply, AlertTriangle, Megaphone, Search as SearchIcon } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, PencilLine, FilePen, Bookmark, Trash2, AlertOctagon, Mail, Maximize2, X as XIcon, Reply, AlertTriangle, Megaphone, Search as SearchIcon, Tag, Users, Info, MessagesSquare } from "lucide-react";
 import {
   IconInbox,
   IconSend,
@@ -6861,41 +6861,10 @@ export default function InboxPage() {
           </div>
         </div>
 
-        {/* ── Category tabs (Primary / Promotions / Social…) — top of right area, only on Inbox ── */}
-        {folder === "inbox" && !filterLabelId && (
-          <div className="flex shrink-0 gap-0 overflow-x-auto border-b border-[var(--color-border)] bg-[var(--color-bg)]">
-            {(
-              [
-                { key: "primary"    as const, label: "Primary"    },
-                { key: "promotions" as const, label: "Promotions" },
-                { key: "social"     as const, label: "Social"     },
-                { key: "updates"    as const, label: "Updates"    },
-                { key: "forums"     as const, label: "Forums"     },
-              ]
-            ).map((t) => {
-              const active = category === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onPointerDown={() => primeListView("inbox", INBOX_CATEGORY_LABEL[t.key])}
-                  onClick={() => switchCategory(t.key)}
-                  className={cn(
-                    "flex shrink-0 items-center gap-1.5 border-b-2 px-5 py-3 text-[13px] font-medium transition-colors",
-                    active
-                      ? "border-[var(--color-copper)] font-semibold text-[var(--color-copper)]"
-                      : "border-transparent text-[var(--color-text-muted)] hover:bg-[var(--color-surface-offset)]"
-                  )}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
         {/* ── THREAD LIST, or the open conversation in its place ── */}
-        <div ref={contentColumnRef} className="flex min-h-0 flex-1 overflow-hidden">
+        {/* md:pb-4 — like Gmail, the list (and an open conversation) stops short of
+            the bottom of the window instead of running into its edge. */}
+        <div ref={contentColumnRef} className="flex min-h-0 flex-1 overflow-hidden md:pb-4">
           {/* Like Gmail's default view, an open conversation replaces the list at
               every width (no side-by-side split); Back returns to the list where
               it was scrolled (savedScrollTop). */}
@@ -6924,11 +6893,18 @@ export default function InboxPage() {
             {/* Search bar + Compose now render in the WorkspaceChrome topbar — see topbarActions below. */}
 
             {/* Bulk-action / select-all toolbar */}
-            {threads.length > 0 && (
-              <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-bg)] px-3 text-[12px]">
+            {/* Gmail's order: this toolbar first, then the category tabs, then the rows. */}
+            {(
+              <div
+                className={cn(
+                  "flex h-12 shrink-0 items-center gap-2 bg-[var(--color-bg)] px-3 text-[12px]",
+                  !(folder === "inbox" && !filterLabelId) && "border-b border-[var(--color-border)]",
+                )}
+              >
                 <input
                   data-testid="inbox-select-all-checkbox"
                   type="checkbox"
+                  disabled={threads.length === 0}
                   checked={allSelected}
                   onChange={toggleSelectAll}
                   className="h-3.5 w-3.5 cursor-pointer accent-[var(--color-copper)]"
@@ -7039,13 +7015,57 @@ export default function InboxPage() {
                     </div>
                   </>
                 ) : (
-                  <span className="text-[var(--color-text-faint)]">
-                    {threads.length} message{threads.length !== 1 ? "s" : ""}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleMailListRefresh()}
+                    className="ml-2 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface-offset)] hover:text-[var(--color-text)]"
+                    aria-label={titleCase("Refresh")}
+                    title={titleCase("Refresh")}
+                  >
+                    <IconRefresh className={cn("h-4 w-4", listRefreshing && "animate-spin")} />
+                  </button>
                 )}
                 {mailPagerNode}
               </div>
             )}
+
+            {/* ── Category tabs, under the toolbar as in Gmail (Inbox only) ── */}
+            {folder === "inbox" && !filterLabelId && (
+              <div className="flex shrink-0 overflow-x-auto border-b border-[var(--color-border)] bg-[var(--color-bg)]">
+                {(
+                  [
+                    { key: "primary"    as const, label: "Primary",    Icon: IconInbox      },
+                    { key: "promotions" as const, label: "Promotions", Icon: Tag            },
+                    { key: "social"     as const, label: "Social",     Icon: Users          },
+                    { key: "updates"    as const, label: "Updates",    Icon: Info           },
+                    { key: "forums"     as const, label: "Forums",     Icon: MessagesSquare },
+                  ]
+                ).map((t) => {
+                  const active = category === t.key;
+                  return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      onPointerDown={() => primeListView("inbox", INBOX_CATEGORY_LABEL[t.key])}
+                      onClick={() => switchCategory(t.key)}
+                      className={cn(
+                        "relative flex h-14 shrink-0 items-center gap-4 px-5 text-[14px] font-medium transition-colors md:w-[220px] xl:w-[250px]",
+                        active
+                          ? "text-[var(--color-copper)]"
+                          : "text-[var(--color-text-muted)] hover:bg-[var(--color-surface-offset)]",
+                      )}
+                    >
+                      <t.Icon className="h-[18px] w-[18px] shrink-0" />
+                      {t.label}
+                      {active && (
+                        <span className="absolute inset-x-2 bottom-0 h-[3px] rounded-t-[3px] bg-[var(--color-copper)]" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
 
             {/* Thread rows */}
             {loadingList ? (

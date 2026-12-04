@@ -349,11 +349,31 @@ export function EmailHtmlBody({
     });
     resizeObs.observe(iframe);
 
+    // An image that fails to load (a dead tracking pixel, an expired link) shows
+    // nothing in Gmail; here it would show the browser's broken-image icon. Hide
+    // it unless it has alt text to show instead. Attachment images are left
+    // alone: they can fail in the iframe first and are then swapped to a blob:
+    // URL by hydrateAttachmentImages.
+    const hideIfBroken = (img: HTMLImageElement) => {
+      const src = img.getAttribute("src") ?? "";
+      if (src.includes("/api/gmail/attachment")) return;
+      if ((img.getAttribute("alt") ?? "").trim()) return;
+      img.style.display = "none";
+    };
     const imgs = Array.from(doc.querySelectorAll<HTMLImageElement>("img"));
     for (const img of imgs) {
       if (!img.complete) {
         img.addEventListener("load", remeasure, { once: true });
-        img.addEventListener("error", remeasure, { once: true });
+        img.addEventListener(
+          "error",
+          () => {
+            hideIfBroken(img);
+            remeasure();
+          },
+          { once: true },
+        );
+      } else if (img.naturalWidth === 0 && img.getAttribute("src")) {
+        hideIfBroken(img);
       }
     }
 

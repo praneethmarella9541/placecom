@@ -1,7 +1,7 @@
 "use client";
 
 import { repairMojibake } from "@/lib/mime-subject";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { LabelChip, labelAccentStyle, buildLabelColorMap } from "@/components/LabelChip";
@@ -101,11 +101,12 @@ import { useWorkspaceTopbarActionsNode } from "@/lib/workspace-topbar-context";
 import { RecipientField, type RecipientSuggestion } from "@/components/RecipientField";
 import { extractEmailAddress } from "@/lib/email-parse";
 import { extractAllEmailsFromText } from "@/lib/email-recipients";
-import { replyRecipients } from "@/lib/reply-recipients";
+import { replyAllAddsRecipients, replyRecipients } from "@/lib/reply-recipients";
+import { trimQuotedPreview } from "@/lib/email-quote-collapse";
 import { threadParticipants } from "@/lib/thread-participants";
 import { MailPager } from "@/components/MailPager";
 import { MAIL_PAGE_SIZE } from "@/lib/mail-page-size";
-import { cn, formatDate, previewLineFromBody, timeAgo } from "@/lib/utils";
+import { cleanMailSnippet, cn, formatDate, formatMailListDate, formatMessageHeaderDate, previewLineFromBody, timeAgo } from "@/lib/utils";
 import { titleCase } from "@/lib/title-case";
 import { useModuleVisibility } from "@/lib/module-visibility";
 import { useAllowDelete } from "@/lib/use-allow-delete";
@@ -122,6 +123,7 @@ import { searchHighlightTerms, SearchHighlight } from "@/lib/search-highlight";
 import {
   formatFromHeader,
   formatMessageRecipientsLine,
+  formatRecipientSummary,
 } from "@/lib/message-recipients-display";
 import { MailSearchBar } from "@/components/MailSearchBar";
 import {
@@ -145,6 +147,7 @@ import {
   clearMailThreadPrefetchCache,
   getCachedThread,
   invalidateCachedThread,
+  isThreadCopyStale,
   MAIL_THREAD_PREFETCH_DISABLED,
   rememberOpenThread,
   rememberPrefetchThread,
@@ -153,7 +156,7 @@ import {
   startMailListAndBodyPrefetchWarm,
 } from "@/lib/mail-thread-prefetch";
 import { isPrefetchPausedAfterBrowserReload } from "@/lib/login-prefetch-session";
-import { ChevronDown, PencilLine, FilePen, Bookmark, Trash2, AlertOctagon, Mail, Maximize2, X as XIcon, Reply, AlertTriangle, Megaphone, Search as SearchIcon } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, PencilLine, FilePen, Bookmark, Trash2, AlertOctagon, Mail, Maximize2, X as XIcon, Reply, AlertTriangle, Megaphone, Search as SearchIcon } from "lucide-react";
 import {
   IconInbox,
   IconSend,
@@ -398,6 +401,27 @@ function FilterRow({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
+/**
+ * The line under a collapsed message's sender. Gmail's own snippet first — it is
+ * what Gmail shows there, greeting included ("Dear Sir/Madam, Greetings from …").
+ * Copies cached before snippets were sent fall back to the plain-text body, then
+ * to the HTML body's text: an HTML-only message (no text/plain part) used to
+ * show "(no preview)".
+ */
+function collapsedPreview(m: { snippet?: string; body?: string; bodyHtml?: string }): string {
+  // Without the quoted tail, as Gmail shows it ("Thanks … payment", not "… On Wed … wrote: …").
+  if (m.snippet?.trim()) return trimQuotedPreview(m.snippet.trim());
+  const fromText = previewLineFromBody(m.body);
+  if (fromText) return fromText;
+  if (!m.bodyHtml) return "";
+  return trimQuotedPreview(cleanMailSnippet(
+    m.bodyHtml
+      .replace(/<(style|script|head|title)\b[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<!--[\s\S]*?-->/g, " ")
+      .replace(/<(br|\/p|\/div|\/tr|\/li|\/h\d)\b[^>]*>/gi, " ")
+  )).slice(0, 300);
+}
+
 function senderName(from: string): string {
   if (!from) return "Unknown";
   const match = from.match(/^"?([^"<]+)"?\s*</);
@@ -429,6 +453,10 @@ type MsgView = {
   date: string;
   body: string;
   bodyHtml?: string;
+  /** Gmail's one-line preview of the message (absent on copies cached before it was sent). */
+  snippet?: string;
+  /** This message is starred (Gmail stars messages; the row star means "any of them"). */
+  starred?: boolean;
   attachments?: AttachmentView[];
   /** "Show details" popover fields — see lib/gmail-inbox.ts's getThreadMessages. */
   replyTo?: string;
@@ -619,6 +647,7 @@ function MessageBubble({
   onReply,
   onReplyAll,
   onForward,
+  onToggleStar,
 }: {
   m: MsgView;
   isLast: boolean;
@@ -627,6 +656,8 @@ function MessageBubble({
   onReply?: () => void;
   onReplyAll?: () => void;
   onForward?: () => void;
+  /** Star or unstar this one message, like Gmail's star beside each message's date. */
+  onToggleStar?: (next: boolean) => void;
 }) {
   // The campaign chip deep-links into the Campaigns report; hide it when that
   // module is off rather than offering a link that redirects away.
@@ -639,7 +670,8 @@ function MessageBubble({
   // coordinates rather than a CSS-relative ancestor. See MessageDetailsPopover.
   const [detailsAnchor, setDetailsAnchor] = useState<{ top: number; left: number; bottom: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const hasThreadActions = Boolean(onReply && onReplyAll && onForward);
+  // Reply all is optional: it's left out when it would reach nobody Reply doesn't.
+  const hasThreadActions = Boolean(onReply && onForward);
 
   const runThreadAction = (fn?: () => void) => {
     setFullscreen(false);
@@ -657,6 +689,9 @@ function MessageBubble({
   const isCollapsed = !expanded;
   const fromEmail = extractEmailAddress(m.from || "").trim().toLowerCase();
   const fromName = senderName(m.from || "");
+  // The header's own display name only — "" for a bare address (senderName would
+  // fall back to the local part, but Gmail shows the whole address there).
+  const fromDisplayName = (m.from || "").match(/^"?([^"<]+?)"?\s*</)?.[1]?.trim() ?? "";
 
   const bodyContent = (
     <>
@@ -690,15 +725,11 @@ function MessageBubble({
   const recipientLine = (
     <span className="mt-0.5 block text-[12px] leading-snug text-[var(--color-text-faint)]">
       {(() => {
-        const parts = formatMessageRecipientsLine(m);
-        if (parts.length === 0) return <>{titleCase("to")} —</>;
-        return parts.map((part, i) => (
-          <span key={part.label} className={i > 0 ? "ml-1" : undefined} title={part.title || undefined}>
-            {i > 0 ? "· " : null}
-            <span className="text-[var(--color-text-faint)]">{part.label}</span>{" "}
-            <span>{part.value}</span>
-          </span>
-        ));
+        // Gmail's summary: "to me, rupay" (To and CC together, you as "me").
+        // The details popover still lists To and CC separately.
+        const summary = formatRecipientSummary(m, myEmail);
+        if (!summary.text) return <>{titleCase("to")} —</>;
+        return <span title={summary.title || undefined}>{summary.text}</span>;
       })()}
     </span>
   );
@@ -732,8 +763,14 @@ function MessageBubble({
           <GmailAvatar seed={fromEmail || fromName} name={fromName} email={fromEmail || undefined} size={36} className="mt-0.5 shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
-              <p className="truncate text-[14px] font-semibold text-[var(--color-text)]">
-                {formatFromHeader(m.from || "")}
+              {/* Like Gmail: a collapsed message shows only who sent it (the name, or
+                  the address when the header has none); an open one adds the
+                  address after the name, lighter. */}
+              <p className="truncate text-[14px] text-[var(--color-text)]" title={formatFromHeader(m.from || "")}>
+                <span className="font-semibold">{fromDisplayName || fromEmail || formatFromHeader(m.from || "")}</span>
+                {!isCollapsed && fromDisplayName && fromEmail && (
+                  <span className="ml-1 text-[12px] font-normal text-[var(--color-text-faint)]">&lt;{fromEmail}&gt;</span>
+                )}
               </p>
               <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
                 {trackingRow && !isSelfSentEmail(m.from, m.to, m.cc, myEmail) && (
@@ -788,9 +825,24 @@ function MessageBubble({
                     <span className="truncate">{trackingRow.campaign_name || "Campaign"}</span>
                   </Link>
                 )}
-                <time className="whitespace-nowrap text-[12px] text-[var(--color-text-faint)]">
-                  {formatDate(m.date)}
+                <time title={formatDate(m.date)} className="whitespace-nowrap text-[12px] text-[var(--color-text-faint)]">
+                  {formatMessageHeaderDate(m.date)}
                 </time>
+                {/* Per-message star, collapsed or open, like Gmail's beside each date. */}
+                {onToggleStar && (
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); onToggleStar(!m.starred); }}
+                    className={cn(
+                      "ml-1 flex h-6 w-6 items-center justify-center rounded-full text-[16px] leading-none transition-colors hover:bg-[var(--color-surface-offset)]",
+                      m.starred ? "text-yellow-500" : "text-[var(--color-text-faint)] hover:text-[var(--color-text-muted)]",
+                    )}
+                    aria-label={m.starred ? "Unstar message" : "Star message"}
+                    title={m.starred ? "Starred" : "Not starred"}
+                  >
+                    {m.starred ? "★" : "☆"}
+                  </button>
+                )}
                 {/* Reply / ⋮ (Reply all, Forward) on this message — like Gmail, each
                     message in the thread is replied to on its own. The header
                     toggles collapse on click, so this keeps the click to itself. */}
@@ -809,7 +861,7 @@ function MessageBubble({
                     <ThreadActionsMenu
                       compact
                       onReply={() => runThreadAction(onReply)}
-                      onReplyAll={() => runThreadAction(onReplyAll)}
+                      onReplyAll={onReplyAll ? () => runThreadAction(onReplyAll) : undefined}
                       onForward={() => runThreadAction(onForward)}
                     />
                   </span>
@@ -831,7 +883,7 @@ function MessageBubble({
             {/* Collapsed: snippet; Expanded: to/cc, with a "show details" caret */}
             {isCollapsed ? (
               <p className="mt-0.5 truncate text-[13px] text-[var(--color-text-faint)]">
-                {previewLineFromBody(m.body) || "(no preview)"}
+                {collapsedPreview(m) || "(no preview)"}
               </p>
             ) : (
               <div>
@@ -876,10 +928,11 @@ function MessageBubble({
 
         {/* Body — inline */}
         {!isCollapsed && (
-          <div className="px-4 pb-4 md:px-6">
-            <div className="max-w-[720px]">
-              {bodyContent}
-            </div>
+          // Lined up under the sender's name like Gmail (header: 24px padding +
+          // 36px avatar + 12px gap), and as wide as the pane — newsletters keep
+          // their own width; plain text and replies use the space.
+          <div className="px-4 pb-4 md:pl-[72px] md:pr-6">
+            {bodyContent}
           </div>
         )}
       </article>
@@ -899,14 +952,14 @@ function MessageBubble({
               </p>
               {recipientLine}
             </div>
-            <time className="shrink-0 text-[12px] text-[var(--color-text-faint)]">
-              {formatDate(m.date)}
+            <time title={formatDate(m.date)} className="shrink-0 text-[12px] text-[var(--color-text-faint)]">
+              {formatMessageHeaderDate(m.date)}
             </time>
             {hasThreadActions ? (
               <ThreadActionsMenu
                 className="ml-1"
                 onReply={() => runThreadAction(onReply)}
-                onReplyAll={() => runThreadAction(onReplyAll)}
+                onReplyAll={onReplyAll ? () => runThreadAction(onReplyAll) : undefined}
                 onForward={() => runThreadAction(onForward)}
               />
             ) : null}
@@ -931,7 +984,7 @@ function MessageBubble({
           {hasThreadActions ? (
             <GmailInlineReply
               onStartReply={() => runThreadAction(onReply)}
-              onStartReplyAll={() => runThreadAction(onReplyAll)}
+              onStartReplyAll={onReplyAll ? () => runThreadAction(onReplyAll) : undefined}
               onForward={() => runThreadAction(onForward)}
             />
           ) : null}
@@ -943,7 +996,6 @@ function MessageBubble({
 }
 
 const STORAGE_SIDEBAR_W = "placecom-inbox-sidebar-w";
-const STORAGE_LIST_W = "placecom-inbox-list-w";
 
 function readStoredWidth(key: string, fallback: number, min: number, max: number): number {
   if (typeof window === "undefined") return fallback;
@@ -1143,6 +1195,29 @@ export default function InboxPage() {
   const templatesEnabled = useModuleVisibility().isVisible("mailTemplates");
   const allowDelete = useAllowDelete();
   const topbarActionsNode = useWorkspaceTopbarActionsNode();
+  // Gmail lines its search bar up with the start of the mail list. The bar lives in
+  // the shared top bar, after "Comms / Mail", so it's pushed right by however far
+  // the list column starts past that point — re-measured on resize and whenever
+  // the folder sidebar is dragged wider or narrower.
+  const contentColumnRef = useRef<HTMLDivElement>(null);
+  const [searchBarOffset, setSearchBarOffset] = useState(0);
+  useLayoutEffect(() => {
+    const column = contentColumnRef.current;
+    if (!topbarActionsNode || !column) return;
+    const measure = () => {
+      const offset = column.getBoundingClientRect().left - topbarActionsNode.getBoundingClientRect().left;
+      setSearchBarOffset(Math.max(0, Math.round(offset)));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(column);
+    ro.observe(topbarActionsNode);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [topbarActionsNode]);
   const [folder, setFolder] = useState<Folder>("inbox");
   const [threads, setThreads] = useState<ThreadRow[]>([]);
   const [nextPageToken, setNextPageToken] = useState<string | undefined>();
@@ -1678,6 +1753,10 @@ export default function InboxPage() {
     _restoredCompose !== null && !_restoredExpand
   );
   const [composeFullscreen, setComposeFullscreen] = useState(false);
+  // A reply opens inline, in the conversation under the message it answers (Gmail's
+  // in-thread reply). "Pop out" moves it to the floating window for this reply.
+  const [composePoppedOut, setComposePoppedOut] = useState(false);
+  const [inlineReplySlot, setInlineReplySlot] = useState<HTMLDivElement | null>(null);
   const [composeDraftId, setComposeDraftId] = useState<string | null>(_restoredCompose?.draftId ?? null);
 
   // ── Mass sending ────────────────────────────────────────────────────────
@@ -2271,7 +2350,7 @@ export default function InboxPage() {
   const listScrollRef = useRef<HTMLUListElement>(null);
   const savedScrollTop = useRef<number>(0);
   // Prefetch cache: hover over a row starts the fetch so the click is instant.
-  type ThreadCacheData = { messages: MsgView[]; labelIds: string[] };
+  type ThreadCacheData = { messages: MsgView[]; labelIds: string[]; historyId?: string };
   const threadDataCache = useRef<Map<string, Promise<ThreadCacheData>>>(new Map());
   // Ignores in-flight thread fetches when the user opens another thread first.
   const activeThreadLoadRef = useRef<string | null>(null);
@@ -3229,11 +3308,18 @@ export default function InboxPage() {
   useEffect(() => {
     for (const t of threads) {
       if (t.draftId) continue;
-      const mod = getCachedThread(t.id);
-      if (!mod) continue;
+      const mod = getCachedThread(t.id, t.historyId);
+      if (!mod) {
+        // A copy older than this row (a new message arrived) was just dropped from the
+        // module cache; drop this page's promise of it too, so opening refetches.
+        threadDataCache.current.delete(`prefetch:${t.id}`);
+        threadDataCache.current.delete(`open:${t.id}`);
+        continue;
+      }
       const payload: ThreadCacheData = {
         messages: mod.messages as MsgView[],
         labelIds: mod.labelIds.filter((id) => id !== "UNREAD"),
+        historyId: mod.historyId,
       };
       const resolved = Promise.resolve(payload);
       const prefetchKey = `prefetch:${t.id}`;
@@ -3387,16 +3473,6 @@ export default function InboxPage() {
     onResizeStart: onSidebarResizeStart,
     reset: resetSidebarWidth,
   } = useResizablePane(STORAGE_SIDEBAR_W, 256, 180, 400, { collapsible: true });
-  const {
-    width: listPaneWidth,
-    onResizeStart: onListPaneResizeStart,
-    reset: resetListPaneWidth,
-  } = useResizablePane(
-    STORAGE_LIST_W,
-    420,
-    280,
-    720
-  );
 
   const loadCounts = useCallback(async () => {
     if (countsInFlightRef.current) {
@@ -3817,6 +3893,7 @@ export default function InboxPage() {
         const data: ThreadCacheData = {
           messages: moduleCached.messages as MsgView[],
           labelIds: moduleCached.labelIds.filter((id) => id !== "UNREAD"),
+          historyId: moduleCached.historyId,
         };
         const promise = Promise.resolve(data);
         threadDataCache.current.set(cacheKey, promise);
@@ -3831,11 +3908,13 @@ export default function InboxPage() {
           error?: string;
           messages?: MsgView[];
           labelIds?: string[];
+          historyId?: string;
         };
         if (!res.ok) throw new Error(data.error || "Failed to open thread");
         const payload: ThreadCacheData = {
           messages: data.messages || [],
           labelIds: (data.labelIds ?? []).filter((id) => id !== "UNREAD"),
+          historyId: data.historyId,
         };
         if (prefetch) rememberPrefetchThread(threadId, payload);
         else rememberOpenThread(threadId, payload);
@@ -3851,18 +3930,25 @@ export default function InboxPage() {
     [threadCacheKey]
   );
 
-  /** Open path: reuse hover prefetch when available; otherwise fetch + mark read. */
+  /**
+   * Open path: reuse the open/hover-prefetch copy when available; otherwise fetch.
+   * A copy older than the list row (`rowHistoryId` — a message arrived since it
+   * was fetched) is discarded and the thread fetched again.
+   */
   const loadThreadForOpen = useCallback(
-    async (threadId: string): Promise<ThreadCacheData> => {
+    async (threadId: string, rowHistoryId?: string): Promise<ThreadCacheData> => {
       const openKey = threadCacheKey(threadId, false);
-      const cachedOpen = threadDataCache.current.get(openKey);
-      if (cachedOpen) return cachedOpen;
-
       const prefetchKey = threadCacheKey(threadId, true);
-      const cachedPrefetch = threadDataCache.current.get(prefetchKey);
-      if (cachedPrefetch) {
-        threadDataCache.current.set(openKey, cachedPrefetch);
-        return cachedPrefetch;
+      const cached = threadDataCache.current.get(openKey) ?? threadDataCache.current.get(prefetchKey);
+      if (cached) {
+        const data = await cached.catch(() => null);
+        if (data && !isThreadCopyStale(data, rowHistoryId)) {
+          threadDataCache.current.set(openKey, cached);
+          return data;
+        }
+        threadDataCache.current.delete(openKey);
+        threadDataCache.current.delete(prefetchKey);
+        invalidateCachedThread(threadId);
       }
 
       return fetchThreadData(threadId);
@@ -4080,6 +4166,34 @@ export default function InboxPage() {
     ];
   }, [messages, middleExpanded]);
 
+  // The reply being written belongs to the open conversation and isn't popped out,
+  // minimized or full screen: it renders inline, under the message it answers — or
+  // at the end when that message is folded into the "N more" divider.
+  const inlineReplyOpen =
+    composeOpen &&
+    !composePoppedOut &&
+    !composeMinimized &&
+    !composeFullscreen &&
+    (composeKind === "reply" || composeKind === "replyAll") &&
+    !!selectedId &&
+    composeThreadId === selectedId &&
+    !!messages?.length;
+  // The conversation-level Reply all (header menu, bottom buttons) answers the
+  // last message, so it's offered only when that one has someone extra to reach.
+  const lastOpenMessage = messages?.[messages.length - 1];
+  const lastMessageHasReplyAll = !!lastOpenMessage && replyAllAddsRecipients(lastOpenMessage);
+
+  const inlineReplyAnchorId = inlineReplyOpen
+    ? threadRows.some((r) => r.kind === "message" && r.message.id === composeInReplyToId)
+      ? composeInReplyToId
+      : (messages?.[messages.length - 1]?.id ?? null)
+    : null;
+
+  // Bring the inline reply into view when it opens (or moves to another message).
+  useEffect(() => {
+    if (inlineReplySlot) inlineReplySlot.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [inlineReplySlot]);
+
   // Prefetch a draft on pointer-down so openDraft can reuse the in-flight response.
   const prefetchDraft = useCallback((draftId: string) => {
     if (draftPrefetchCache.current.has(draftId)) return; // already in-flight or done
@@ -4124,7 +4238,10 @@ export default function InboxPage() {
     const rowLabelIds = threads.find((r) => r.id === threadId)?.labelIds;
     setThreadLabelIds(mergeThreadLabelIds(rowLabelIds));
 
-    const warmed = getCachedThread(threadId);
+    // A cached copy older than the row (a message arrived since) is dropped here,
+    // along with this page's promise of it, so the open below fetches the thread.
+    const rowHistoryId = threads.find((r) => r.id === threadId)?.historyId;
+    const warmed = getCachedThread(threadId, rowHistoryId);
     if (warmed) {
       setMessages(warmed.messages as MsgView[]);
       setLoadingThread(false);
@@ -4138,7 +4255,7 @@ export default function InboxPage() {
     }
 
     try {
-      const data = await loadThreadForOpen(threadId);
+      const data = await loadThreadForOpen(threadId, rowHistoryId);
       if (activeThreadLoadRef.current !== threadId) return;
       setMessages(data.messages);
       setThreadLabelIds((prev) => mergeThreadLabelIds(prev, data.labelIds, rowLabelIds));
@@ -4249,6 +4366,12 @@ export default function InboxPage() {
   const toggleThreadStar = useCallback(
     async (threadId: string, nextStarred: boolean) => {
       setRowBusy((s) => new Set(s).add(threadId));
+      // The row star stars or unstars every message (threads.modify), so an open
+      // conversation's per-message stars follow it.
+      const openPrev = threadId === selectedId ? messages : null;
+      if (openPrev) setMessages(openPrev.map((m) => ({ ...m, starred: nextStarred })));
+      invalidateThreadCache(threadId);
+      invalidateCachedThread(threadId);
       applyLabelListUpdate(
         (rows) =>
           rows.map((r) => (r.id === threadId ? { ...r, starred: nextStarred } : r)),
@@ -4276,6 +4399,7 @@ export default function InboxPage() {
         if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.error || "Failed");
         scheduleCountRefresh();
       } catch (e) {
+        if (openPrev) setMessages(openPrev);
         applyLabelListUpdate(
           (rows) =>
             rows.map((r) => (r.id === threadId ? { ...r, starred: !nextStarred } : r)),
@@ -4297,7 +4421,54 @@ export default function InboxPage() {
         });
       }
     },
-    [scheduleCountRefresh, applyLabelListUpdate]
+    [scheduleCountRefresh, applyLabelListUpdate, selectedId, messages, invalidateThreadCache]
+  );
+
+  /**
+   * Star or unstar one message of the open conversation (Gmail's per-message star).
+   * The conversation's row star means "any message starred", so it — and the
+   * Starred count — only move when that answer changes. Optimistic, rolled back
+   * if Gmail refuses.
+   */
+  const toggleMessageStar = useCallback(
+    async (messageId: string, nextStarred: boolean) => {
+      const threadId = selectedId;
+      if (!threadId || !messages) return;
+      const before = messages;
+      const after = before.map((m) => (m.id === messageId ? { ...m, starred: nextStarred } : m));
+      const wasAny = before.some((m) => m.starred);
+      const nowAny = after.some((m) => m.starred);
+      const setRowStar = (starred: boolean) => {
+        applyLabelListUpdate(
+          (rows) => rows.map((r) => (r.id === threadId ? { ...r, starred } : r)),
+          { labelId: "STARRED", added: starred, threadIds: [threadId] }
+        );
+        setLabelCounts((prev) => {
+          const cur = prev["STARRED"] ?? { total: 0, unread: 0 };
+          return { ...prev, STARRED: { ...cur, total: Math.max(0, cur.total + (starred ? 1 : -1)) } };
+        });
+      };
+      setMessages(after);
+      if (wasAny !== nowAny) setRowStar(nowAny);
+      invalidateThreadCache(threadId);
+      invalidateCachedThread(threadId);
+      try {
+        const res = await fetch(`/api/gmail/messages/${encodeURIComponent(messageId)}/labels`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(nextStarred ? { add: ["STARRED"] } : { remove: ["STARRED"] }),
+        });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.error || "Failed");
+        scheduleCountRefresh();
+      } catch (e) {
+        setMessages((cur) =>
+          cur ? cur.map((m) => (m.id === messageId ? { ...m, starred: !nextStarred } : m)) : cur
+        );
+        if (wasAny !== nowAny) setRowStar(wasAny);
+        alert(e instanceof Error ? e.message : "Could not update star");
+      }
+    },
+    [selectedId, messages, applyLabelListUpdate, invalidateThreadCache, scheduleCountRefresh]
   );
 
   // Toggle the IMPORTANT label on a thread (optimistic). Same shape as
@@ -5042,7 +5213,7 @@ export default function InboxPage() {
   function replySubject(subject: string): string {
     const trimmed = subject.trim();
     if (!trimmed) return "Re:";
-    return /^re:\s/i.test(trimmed) ? trimmed : `Re: ${trimmed}`;
+    return /^re:/i.test(trimmed) ? trimmed : `Re: ${trimmed}`;
   }
 
   /**
@@ -5087,6 +5258,7 @@ export default function InboxPage() {
     setComposeCcBccOpen(mode === "replyAll" && !!cc.trim());
     setComposeMinimized(false);
     setComposeFullscreen(false);
+    setComposePoppedOut(false);
     setComposeOpen(true);
   }
 
@@ -5985,10 +6157,13 @@ export default function InboxPage() {
     setSelectedId(null);
     setMessages(null);
     setThreadError(null);
+    // Leaving the conversation closes its reply the way the compose window's own
+    // close does — saved as a draft first (like Gmail), not dropped with whatever
+    // was typed since the last autosave.
     if (composeOpen && (composeKind === "reply" || composeKind === "replyAll")) {
-      setComposeOpen(false);
+      closeComposeAndSaveDraft();
     }
-  }, [composeOpen, composeKind]);
+  }, [composeOpen, composeKind, closeComposeAndSaveDraft]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -6045,14 +6220,17 @@ export default function InboxPage() {
   // Folder nav items — shared between left rail (desktop) and mobile tab bar.
   // Inbox badge shows INBOX unread (the server computes it via an is:unread
   // thread search so it matches Gmail's own sidebar number).
+  // Sidebar badges, as Gmail shows them: Inbox unread, Drafts total, Trash. Starred,
+  // Important, Sent and Spam carry no number in Gmail, so none here either (their
+  // counts are still fetched — the list pager uses them for "1–50 of N").
   const FOLDER_NAV = [
     { key: "inbox"     as const, label: "Inbox",     Icon: IconInbox,  countId: "INBOX",     unreadOnly: true  },
-    { key: "starred"   as const, label: "Starred",   Icon: IconStar,   countId: "STARRED",   unreadOnly: false },
-    { key: "important" as const, label: "Important", Icon: Bookmark,   countId: "IMPORTANT", unreadOnly: false },
-    { key: "sent"      as const, label: "Sent",      Icon: IconSend,   countId: "SENT",      unreadOnly: false },
+    { key: "starred"   as const, label: "Starred",   Icon: IconStar,   countId: null,        unreadOnly: false },
+    { key: "important" as const, label: "Important", Icon: Bookmark,   countId: null,        unreadOnly: false },
+    { key: "sent"      as const, label: "Sent",      Icon: IconSend,   countId: null,        unreadOnly: false },
     { key: "drafts"    as const, label: "Drafts",    Icon: FilePen,    countId: "DRAFT",     unreadOnly: false },
     { key: "allmail"   as const, label: "All Mail",  Icon: Mail,       countId: null,        unreadOnly: false },
-    { key: "spam"      as const, label: "Spam",      Icon: AlertOctagon, countId: "SPAM",    unreadOnly: false },
+    { key: "spam"      as const, label: "Spam",      Icon: AlertOctagon, countId: null,      unreadOnly: false },
     { key: "trash"     as const, label: "Trash",     Icon: Trash2,     countId: "TRASH",     unreadOnly: false },
   ] as const;
 
@@ -6063,26 +6241,33 @@ export default function InboxPage() {
 
   // The pager sits at the right end of the select-all toolbar, on the row under
   // the category tabs — like Gmail's checkbox / refresh / pager row.
+  // Position of this page in the view, shared by the list pager ("1–50 of N") and
+  // the open conversation's toolbar ("3 of N").
+  const pageStart = pageIndex * MAIL_PAGE_SIZE + 1;
+  const pageEnd = pageStart + threads.length - 1;
+  // Last page: the total is exactly what's been counted. Otherwise the
+  // folder's own label total (Sent/Drafts/Trash/Spam), else the
+  // background count of the view, else "many" until that arrives.
+  const pageTotalText = (() => {
+    if (!nextPageToken) return pageEnd.toLocaleString();
+    if (COUNT_LABEL_BY_FOLDER[folder]) {
+      const t = labelCounts[COUNT_LABEL_BY_FOLDER[folder]!]?.total;
+      if (typeof t === "number") return Math.max(t, pageEnd).toLocaleString();
+    } else if (listCount?.key === listViewKey) {
+      return listCount.capped
+        ? `${listCount.count.toLocaleString()}+`
+        : Math.max(listCount.count, pageEnd).toLocaleString();
+    }
+    return "many";
+  })();
+
   const mailPagerNode: ReactNode =
     threads.length === 0
       ? null
       : (() => {
-              const start = pageIndex * MAIL_PAGE_SIZE + 1;
-              const end = start + threads.length - 1;
-              // Last page: the total is exactly what's been counted. Otherwise the
-              // folder's own label total (Sent/Drafts/Trash/Spam), else the
-              // background count of the view, else "many" until that arrives.
-              let totalText = "many";
-              if (!nextPageToken) {
-                totalText = end.toLocaleString();
-              } else if (COUNT_LABEL_BY_FOLDER[folder]) {
-                const t = labelCounts[COUNT_LABEL_BY_FOLDER[folder]!]?.total;
-                if (typeof t === "number") totalText = Math.max(t, end).toLocaleString();
-              } else if (listCount?.key === listViewKey) {
-                totalText = listCount.capped
-                  ? `${listCount.count.toLocaleString()}+`
-                  : Math.max(listCount.count, end).toLocaleString();
-              }
+              const start = pageStart;
+              const end = pageEnd;
+              const totalText = pageTotalText;
               return (
                 <MailPager
                   start={start}
@@ -6098,10 +6283,94 @@ export default function InboxPage() {
               );
             })();
 
+  // Gmail's toolbar over an open conversation: back, the actions for this folder,
+  // labels, then "N of total" with newer/older arrows (within the loaded page).
+  const openIndex = selectedId ? threads.findIndex((t) => t.id === selectedId) : -1;
+  const newerRow = openIndex > 0 ? threads[openIndex - 1] : null;
+  const olderRow = openIndex >= 0 && openIndex < threads.length - 1 ? threads[openIndex + 1] : null;
+  const openRow = (row: ThreadRow) => (row.draftId ? void openDraft(row.draftId) : void openThread(row.id));
+  // Acting on the open conversation returns to the list, like Gmail's default.
+  const actOnOpenThread = (action: BulkAction) => {
+    if (selectedId) applyThreadAction(action, [selectedId], { clearSelection: false, closeDetail: true });
+  };
+  const threadToolbarDivider = <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-[var(--color-border)]" />;
+  const threadToolbar = (
+    <>
+      <ThreadPaneNavButton variant="back" onClick={closeThread} />
+      {threadToolbarDivider}
+      {folder === "spam" ? (
+        <button
+          type="button"
+          onClick={() => actOnOpenThread("notSpam")}
+          className="h-8 rounded-full px-3 text-[13px] font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-surface-offset)]"
+        >
+          {titleCase("Not spam")}
+        </button>
+      ) : folder === "trash" ? (
+        <RowAction title="Move to Inbox" onClick={() => actOnOpenThread("moveToInbox")}>
+          <IconInbox className="h-[15px] w-[15px]" />
+        </RowAction>
+      ) : (
+        <RowAction title="Report spam" onClick={() => actOnOpenThread("spam")}>
+          <AlertOctagon className="h-[15px] w-[15px]" />
+        </RowAction>
+      )}
+      {allowDelete && (
+        <RowAction
+          title={folder === "trash" || folder === "spam" ? "Delete forever" : "Delete"}
+          onClick={() => {
+            if (folder === "trash" || folder === "spam") {
+              if (!window.confirm("Delete this conversation forever? This cannot be undone.")) return;
+              actOnOpenThread("deleteForever");
+            } else {
+              actOnOpenThread("trash");
+            }
+          }}
+        >
+          <Trash2 className="h-[15px] w-[15px]" />
+        </RowAction>
+      )}
+      {threadToolbarDivider}
+      <RowAction title="Mark as unread" onClick={() => actOnOpenThread("markUnread")}>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+          <path d="M22 12V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12" />
+          <polyline points="22,6 12,13 2,6" />
+          <circle cx="19" cy="19" r="3" fill="currentColor" stroke="none" />
+        </svg>
+      </RowAction>
+      <LabelPicker
+        allLabels={allLabels}
+        selected={openThreadLabelSelected}
+        onToggle={toggleThreadLabel}
+        onCreate={createAndApplyLabel}
+        onEdit={handleLabelEdit}
+        onDelete={handleLabelDelete}
+        align="left"
+      />
+      {openIndex >= 0 && (
+        <span className="ml-auto flex shrink-0 items-center gap-1 pl-2">
+          <span className="whitespace-nowrap px-1 text-[12px] tabular-nums text-[var(--color-text-muted)]">
+            {(pageStart + openIndex).toLocaleString()} of {pageTotalText}
+          </span>
+          <RowAction title="Newer" disabled={!newerRow} onClick={() => newerRow && openRow(newerRow)}>
+            <ChevronLeft className="h-4 w-4" />
+          </RowAction>
+          <RowAction title="Older" disabled={!olderRow} onClick={() => olderRow && openRow(olderRow)}>
+            <ChevronRight className="h-4 w-4" />
+          </RowAction>
+        </span>
+      )}
+    </>
+  );
+
+
   const topbarActions = topbarActionsNode
     ? createPortal(
-        <div ref={filterPanelRef} className="relative flex items-center gap-2.5">
-          <div className="w-[260px]">
+        // Gmail's layout: a wide search bar from the left of the free space (up to
+        // 720px, like Gmail's), Compose at the right; the advanced-search panel
+        // drops directly under the bar at its width.
+        <div ref={filterPanelRef} className="flex min-w-0 flex-1 items-center gap-2.5">
+          <div className="relative min-w-0 max-w-[720px] flex-1" style={{ marginLeft: searchBarOffset }}>
             <MailSearchBar
               inputValue={mailSearchInput}
               onInputChange={setMailSearchInput}
@@ -6114,11 +6383,10 @@ export default function InboxPage() {
               onSuggestingChange={setMailSearchSuggesting}
               scope={mailSearchScope}
             />
-          </div>
 
-          {/* Advanced filter panel — dropdown anchored under the topbar search field */}
+          {/* Advanced filter panel — dropdown directly under the search bar, as wide as it */}
           {filterOpen && (
-            <div className="absolute right-3 top-[calc(100%+8px)] z-40 max-h-[80vh] w-[min(440px,calc(100vw-24px))] md:right-[124px] overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg">
+            <div className="absolute left-0 right-0 top-full z-40 max-h-[80vh] overflow-y-auto rounded-b-[16px] border border-t-0 border-[var(--color-border)] bg-[var(--color-surface)] shadow-[0_8px_16px_rgba(20,18,14,0.16)]">
               <div className="grid gap-3.5 px-4 py-4">
                 {/* From / To use the same RecipientField as Compose so the
                     typeahead behaviour is identical — narrows the dropdown
@@ -6233,12 +6501,13 @@ export default function InboxPage() {
               </div>
             </div>
           )}
+          </div>
 
           <button
             data-testid="inbox-topbar-compose-btn"
             type="button"
             onClick={() => openNewCompose()}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] bg-[var(--color-copper)] px-4 text-[13px] font-semibold text-white transition hover:bg-[var(--color-copper-hover)]"
+            className="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] bg-[var(--color-copper)] px-4 text-[13px] font-semibold text-white transition hover:bg-[var(--color-copper-hover)]"
           >
             <PencilLine className="h-4 w-4" strokeWidth={2} />
             {titleCase("Compose")}
@@ -6625,16 +6894,16 @@ export default function InboxPage() {
           </div>
         )}
 
-        {/* ── THREAD LIST + optional reading pane (Gmail split view on desktop) ── */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* ── THREAD LIST, or the open conversation in its place ── */}
+        <div ref={contentColumnRef} className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Like Gmail's default view, an open conversation replaces the list at
+              every width (no side-by-side split); Back returns to the list where
+              it was scrolled (savedScrollTop). */}
           <div
             className={cn(
                 "relative flex min-h-0 flex-col overflow-hidden bg-[var(--color-bg)]",
-              selectedId
-                ? "hidden w-full shrink-0 border-[var(--color-border)] md:flex md:border-r"
-                : "flex flex-1",
+              selectedId ? "hidden" : "flex flex-1",
             )}
-            style={selectedId ? { width: listPaneWidth } : undefined}
           >
 
             {/* Gmail-style top bar — manual refresh */}
@@ -6834,21 +7103,17 @@ export default function InboxPage() {
                 </p>
               </div>
             ) : (
-              // Flat Gmail-style colors (no border/shadow), but rounded,
-              // spaced-out rows rather than Gmail's own flush hairline-divided
-              // list — gap-1.5 back instead of divide-y, since rounded corners
-              // on edge-to-edge rows would cut a straight divider line across
-              // a curved corner.
+              // Desktop is Gmail's flush list: edge-to-edge one-line rows split
+              // by hairlines. Mobile keeps rounded, spaced two-line cards, where
+              // a divider would cut across the curved corners.
               <ul
                 ref={listScrollRef}
-                className="scrollbar-thin flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-y-contain p-3"
+                className="scrollbar-thin flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-y-contain p-3 md:gap-0 md:divide-y md:divide-[var(--color-border)] md:p-0"
               >
                 {threads.map((t) => {
                   // "me, raghu" — everyone in the thread, like Gmail, not just the last sender.
                   const people = threadParticipants(t.from, t.participants, myEmail);
                   const name = people.label;
-                  const avatarName = people.avatarName;
-                  const fromEmail = extractEmailAddress(people.avatarFrom || "");
                   const msgCount = t.messageCount ?? 0;
                   const isSelected = selectedThreadIds.has(t.id);
                   const isActiveThread = selectedId === t.id;
@@ -6874,19 +7139,21 @@ export default function InboxPage() {
                         else void openThread(t.id);
                       }}
                       className={cn(
-                        "group relative cursor-pointer rounded-xl text-[13px] transition-colors",
+                        "group relative cursor-pointer rounded-xl text-[13px] transition-colors md:rounded-none",
+                        // Read/unread the way Gmail shows it: an unread row is solid
+                        // white and bold; a read row is regular weight on a half-
+                        // transparent surface that sinks into the page background,
+                        // so unread mail stands out without dots or badges.
                         isActiveThread || isSelected
                           ? "bg-[var(--color-copper-tint)]"
-                          : "bg-[var(--color-surface)] hover:bg-[var(--color-surface-offset)]",
-                        isUnread && !isActiveThread && !isSelected && "font-semibold",
+                          : isUnread
+                            ? "bg-[var(--color-surface)] hover:bg-[var(--color-surface-offset)]"
+                            : "bg-[color-mix(in_srgb,var(--color-surface)_45%,transparent)] hover:bg-[var(--color-surface-offset)]",
                       )}
                     >
                       {/* Mobile — compact two-line row (desktop layout unchanged below). */}
                       <div className="flex flex-col gap-0.5 px-3 py-2.5 md:hidden">
                         <div className="flex min-w-0 items-center gap-2">
-                          {isUnread && (
-                            <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-[var(--color-copper)]" />
-                          )}
                           <button
                             type="button"
                             onClick={(e) => { e.stopPropagation(); void toggleThreadStar(t.id, !isStarred); }}
@@ -6901,7 +7168,7 @@ export default function InboxPage() {
                           </button>
                           <span className={cn(
                             "min-w-0 flex-1 truncate text-[14px]",
-                            isUnread ? "font-bold text-[var(--color-text)]" : "font-medium text-[var(--color-text)]",
+                            isUnread ? "font-bold text-[var(--color-text)]" : "font-normal text-[var(--color-text-muted)]",
                           )}>
                             {searchHighlight.length > 0 ? (
                               <SearchHighlight text={name} terms={searchHighlight} />
@@ -6921,11 +7188,11 @@ export default function InboxPage() {
                                 <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66L9.41 17.41a2 2 0 0 1-2.83-2.83l8.49-8.49" />
                               </svg>
                             )}
-                            <time className={cn(
+                            <time title={t.date ? formatDate(t.date) : undefined} className={cn(
                               "whitespace-nowrap text-[11px] tabular-nums",
                               isUnread ? "font-semibold text-[var(--color-text)]" : "text-[var(--color-text-faint)]",
                             )}>
-                              {t.date ? formatDate(t.date) : ""}
+                              {formatMailListDate(t.date)}
                             </time>
                           </span>
                         </div>
@@ -6950,69 +7217,81 @@ export default function InboxPage() {
                         </p>
                       </div>
 
-                      <div className="hidden items-start gap-3 overflow-hidden px-3.5 py-3 md:flex">
-                        {/* Checkbox — overlaps the avatar's top-left corner. An unread
-                            dot shows there by default; on row hover (or once selected)
-                            it yields to the checkbox for bulk actions. */}
-                        <span className="relative mt-0.5 shrink-0">
-                          <GmailAvatar
-                            seed={fromEmail || avatarName}
-                            name={avatarName}
-                            email={fromEmail || undefined}
-                            size={34}
-                          />
-                          <span className="absolute -left-1 -top-1 flex h-4 w-4 items-center justify-center">
-                            {isUnread && !isSelected && (
-                              <span
-                                aria-hidden
-                                className="pointer-events-none absolute h-2.5 w-2.5 rounded-full border-2 border-[var(--color-surface)] bg-[var(--color-copper)] transition-opacity group-hover:opacity-0"
-                              />
-                            )}
+                      {/* Desktop — one line, laid out like Gmail's list:
+                          [checkbox][star][important]  sender  labels subject - snippet  [icon] date */}
+                      <div className="hidden h-10 items-center gap-1 overflow-hidden pl-2 pr-4 md:flex">
+                        <span className="flex shrink-0 items-center">
+                          <label
+                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-surface-offset)]"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             <input
                               type="checkbox"
                               checked={isSelected}
                               onChange={() => toggleRowSelection(t.id)}
-                              onClick={(e) => e.stopPropagation()}
-                              className={cn(
-                                "h-3.5 w-3.5 cursor-pointer accent-[var(--color-copper)] transition-opacity",
-                                isUnread && !isSelected
-                                  ? "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                                  : "opacity-100",
-                              )}
+                              className="h-3.5 w-3.5 cursor-pointer accent-[var(--color-copper)]"
                               aria-label="Select"
                             />
-                          </span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); void toggleThreadStar(t.id, !isStarred); }}
+                            disabled={isBusy}
+                            className={cn(
+                              "flex h-8 w-8 items-center justify-center rounded-full text-[16px] leading-none transition-colors hover:bg-[var(--color-surface-offset)]",
+                              isStarred ? "text-yellow-500" : "text-[var(--color-text-faint)] hover:text-[var(--color-text-muted)]",
+                            )}
+                            aria-label={isStarred ? "Unstar" : "Star"}
+                            title={isStarred ? "Starred" : "Not starred"}
+                          >
+                            {isStarred ? "★" : "☆"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); void toggleThreadImportant(t.id, !t.important); }}
+                            disabled={isBusy}
+                            className={cn(
+                              "flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-[var(--color-surface-offset)]",
+                              t.important ? "text-yellow-400" : "text-[var(--color-text-faint)] hover:text-[var(--color-text-muted)]",
+                            )}
+                            aria-label={t.important ? "Mark not important" : "Mark as important"}
+                            title={t.important ? "Important" : "Not important"}
+                          >
+                            {/* Gmail's important marker: a right-pointing tag. */}
+                            <svg viewBox="0 0 24 24" className="h-4 w-4" aria-hidden="true">
+                              <path
+                                d="M3 6.5A1.5 1.5 0 0 1 4.5 5h11.2a1.5 1.5 0 0 1 1.2.6L21 12l-4.1 6.4a1.5 1.5 0 0 1-1.2.6H4.5A1.5 1.5 0 0 1 3 17.5l3.6-5.5z"
+                                fill={t.important ? "currentColor" : "none"}
+                                stroke="currentColor"
+                                strokeWidth={t.important ? 0 : 1.6}
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                          </button>
                         </span>
 
                         <button
                           type="button"
                           onClick={() => t.draftId ? void openDraft(t.draftId) : void openThread(t.id)}
-                          className="min-w-0 flex-1 text-left"
+                          className="flex min-w-0 flex-1 items-center gap-3 text-left"
                         >
-                          <span className="flex items-center gap-2">
-                            <span
-                              className={cn(
-                                "min-w-0 flex-1 truncate text-[13px]",
-                                isUnread ? "font-bold text-[var(--color-text)]" : "font-semibold text-[var(--color-text)]",
-                              )}
-                            >
-                              {searchHighlight.length > 0 ? (
-                                <SearchHighlight text={name} terms={searchHighlight} />
-                              ) : (
-                                name
-                              )}
-                              {msgCount > 1 && (
-                                <span className="ml-1 text-[11px] font-normal text-[var(--color-text-faint)]">{msgCount}</span>
-                              )}
-                            </span>
-                            <time className={cn(
-                              "shrink-0 whitespace-nowrap text-[11.5px] tabular-nums",
-                              isUnread ? "font-bold text-[var(--color-text)]" : "text-[var(--color-text-faint)]"
-                            )}>
-                              {t.date ? formatDate(t.date) : ""}
-                            </time>
+                          <span
+                            className={cn(
+                              "w-[184px] shrink-0 truncate text-[13.5px] xl:w-[200px]",
+                              isUnread ? "font-bold text-[var(--color-text)]" : "font-normal text-[var(--color-text-muted)]",
+                            )}
+                          >
+                            {searchHighlight.length > 0 ? (
+                              <SearchHighlight text={name} terms={searchHighlight} />
+                            ) : (
+                              name
+                            )}
+                            {msgCount > 1 && (
+                              <span className="ml-1 text-[11.5px] font-normal text-[var(--color-text-faint)]">{msgCount}</span>
+                            )}
                           </span>
-                          <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
+
+                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
                             {chips.length > 0 && (
                               <span className="flex shrink-0 items-center gap-1">
                                 {chips.map((l) => (
@@ -7020,8 +7299,8 @@ export default function InboxPage() {
                                 ))}
                               </span>
                             )}
-                            <span className="min-w-0 flex-1 truncate text-[12.5px]">
-                              <span className={cn(isUnread ? "font-semibold text-[var(--color-text)]" : "text-[var(--color-text-muted)]")}>
+                            <span className="min-w-0 flex-1 truncate text-[13.5px]">
+                              <span className={isUnread ? "font-bold text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}>
                                 {searchHighlight.length > 0 ? (
                                   <SearchHighlight text={t.pending ? "Loading…" : repairMojibake(t.subject) || "(no subject)"} terms={searchHighlight} />
                                 ) : (
@@ -7030,7 +7309,7 @@ export default function InboxPage() {
                               </span>
                               {t.snippet ? (
                                 <span className="font-normal text-[var(--color-text-faint)]">
-                                  {" — "}
+                                  {" - "}
                                   {searchHighlight.length > 0 ? (
                                     <SearchHighlight text={t.snippet} terms={searchHighlight} />
                                   ) : (
@@ -7042,92 +7321,48 @@ export default function InboxPage() {
                           </span>
                         </button>
 
-                        {/* Right-side controls: calendar/attachment icon, important marker, star */}
-                        <span className="flex shrink-0 items-center gap-1.5 pt-0.5">
+                        <span className="flex shrink-0 items-center gap-2 pl-2">
                           {(() => {
                             const isCal =
                               t.hasCalendarInvite ??
-                              isCalendarInviteThread({
-                                subject: t.subject,
-                                from: t.from,
-                                snippet: t.snippet,
-                              });
-                            return isCal ? (
-                              <span title={titleCase("Calendar event")} className="inline-flex shrink-0">
-                                <IconCalendar className="h-[15px] w-[15px] text-[var(--color-text-faint)]" />
-                              </span>
+                              isCalendarInviteThread({ subject: t.subject, from: t.from, snippet: t.snippet });
+                            if (isCal) {
+                              return (
+                                <span title={titleCase("Calendar event")} className="inline-flex">
+                                  <IconCalendar className="h-[15px] w-[15px] text-[var(--color-text-faint)]" />
+                                </span>
+                              );
+                            }
+                            return t.hasAttachments ? (
+                              <svg
+                                width="14"
+                                height="14"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                className="text-[var(--color-text-faint)]"
+                                aria-label={titleCase("Has attachment")}
+                              >
+                                <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66L9.41 17.41a2 2 0 0 1-2.83-2.83l8.49-8.49" />
+                              </svg>
                             ) : null;
                           })()}
-                          {t.hasAttachments &&
-                            !(t.hasCalendarInvite ??
-                              isCalendarInviteThread({
-                                subject: t.subject,
-                                from: t.from,
-                                snippet: t.snippet,
-                              })) && (
-                            <svg
-                              width="13"
-                              height="13"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              className="shrink-0 text-[var(--color-text-faint)]"
-                              aria-label={titleCase("Has attachment")}
-                            >
-                              <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66L9.41 17.41a2 2 0 0 1-2.83-2.83l8.49-8.49" />
-                            </svg>
-                          )}
-                          {/* Important marker — Gmail-style filled/outlined label bookmark.
-                              Always visible (not hover-gated) so users can scan importance
-                              at a glance exactly like in Gmail's own list view. */}
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); void toggleThreadImportant(t.id, !t.important); }}
-                            disabled={isBusy}
+                          <time
+                            title={t.date ? formatDate(t.date) : undefined}
                             className={cn(
-                              "flex w-4 shrink-0 items-center justify-center transition-colors",
-                              t.important
-                                ? "text-yellow-400 hover:text-yellow-300"
-                                : "text-[var(--color-text-faint)] hover:text-yellow-400"
+                              "w-[72px] whitespace-nowrap text-right text-[12px] tabular-nums",
+                              isUnread ? "font-bold text-[var(--color-text)]" : "text-[var(--color-text-faint)]",
                             )}
-                            aria-label={t.important ? "Mark not important" : "Mark as important"}
-                            title={t.important ? "Mark not important" : "Mark as important"}
                           >
-                            <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" aria-hidden="true">
-                              {t.important ? (
-                                <path fill="currentColor" d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/>
-                              ) : (
-                                <path fill="none" stroke="currentColor" strokeWidth="2" d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/>
-                              )}
-                            </svg>
-                          </button>
-
-                          {/* Star — always visible; filled/yellow when starred, faint outline when not */}
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); void toggleThreadStar(t.id, !isStarred); }}
-                            disabled={isBusy}
-                            className={cn(
-                              "flex w-4 shrink-0 items-center justify-center text-[14px] leading-none transition-colors",
-                              isStarred
-                                ? "text-yellow-500 hover:text-yellow-400"
-                                : "text-[var(--color-text-faint)] hover:text-yellow-500"
-                            )}
-                            aria-label={isStarred ? "Unstar" : "Star"}
-                            title={isStarred ? "Unstar" : "Star"}
-                          >
-                            {isStarred ? "★" : "☆"}
-                          </button>
+                            {formatMailListDate(t.date)}
+                          </time>
                         </span>
                       </div>
                     </li>
                   );
                 })}
               </ul>
-            )}
-            {selectedId && (
-              <PaneResizeHandle onMouseDown={onListPaneResizeStart} onDoubleClick={resetListPaneWidth} />
             )}
           </div>
 
@@ -7139,17 +7374,7 @@ export default function InboxPage() {
                 {/* Header skeleton — mirrors the real subject row + sender meta */}
                 <div className="border-b border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 md:px-4">
                   <div className="mb-3 flex items-center gap-1 border-b border-[var(--color-border)] pb-2">
-                    <ThreadPaneNavButton variant="back" onClick={closeThread} className="md:hidden" />
-                    <LabelPicker
-                      allLabels={allLabels}
-                      selected={openThreadLabelSelected}
-                      onToggle={toggleThreadLabel}
-                      onCreate={createAndApplyLabel}
-                      onEdit={handleLabelEdit}
-                      onDelete={handleLabelDelete}
-                      align="left"
-                    />
-                    <ThreadPaneNavButton variant="close" onClick={closeThread} className="ml-auto hidden md:inline-flex" />
+                    {threadToolbar}
                   </div>
                   <div className="mb-3 flex items-center gap-3 px-2 md:px-0">
                     <div className="skeleton-shimmer h-5 w-2/3 rounded md:h-6" />
@@ -7213,21 +7438,7 @@ export default function InboxPage() {
                 {/* Thread header — subject + actions only, no redundant sender info */}
                 <div className="border-b border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 md:px-4">
                   <div className="mb-2 flex items-center gap-1 border-b border-[var(--color-border)] pb-2">
-                    <ThreadPaneNavButton variant="back" onClick={closeThread} className="md:hidden" />
-                    <LabelPicker
-                      allLabels={allLabels}
-                      selected={openThreadLabelSelected}
-                      onToggle={toggleThreadLabel}
-                      onCreate={createAndApplyLabel}
-                      onEdit={handleLabelEdit}
-                      onDelete={handleLabelDelete}
-                      align="left"
-                    />
-                    <ThreadPaneNavButton
-                      variant="close"
-                      onClick={closeThread}
-                      className="ml-auto hidden md:inline-flex"
-                    />
+                    {threadToolbar}
                   </div>
                   <p className="mb-1 px-2 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--color-copper)] md:px-0">
                     {titleCase(folder === "allmail" ? "All mail" : folder)}
@@ -7243,7 +7454,7 @@ export default function InboxPage() {
                     )}
                     <ThreadActionsMenu
                       onReply={() => openReply("reply")}
-                      onReplyAll={() => openReply("replyAll")}
+                      onReplyAll={lastMessageHasReplyAll ? () => openReply("replyAll") : undefined}
                       onForward={() => openForward()}
                     />
                   </div>
@@ -7274,24 +7485,37 @@ export default function InboxPage() {
                         onExpand={() => setMiddleExpanded(true)}
                       />
                     ) : (
-                      <MessageBubble
-                        key={row.message.id}
-                        m={row.message}
-                        isLast={row.isLast}
-                        trackingRow={trackingMap[row.message.id]}
-                        myEmail={myEmail}
-                        onReply={() => openReply("reply", row.message)}
-                        onReplyAll={() => openReply("replyAll", row.message)}
-                        onForward={() => openForward(row.message)}
-                      />
+                      <Fragment key={row.message.id}>
+                        <MessageBubble
+                          m={row.message}
+                          isLast={row.isLast}
+                          trackingRow={trackingMap[row.message.id]}
+                          myEmail={myEmail}
+                          onReply={() => openReply("reply", row.message)}
+                          onReplyAll={
+                            replyAllAddsRecipients(row.message)
+                              ? () => openReply("replyAll", row.message)
+                              : undefined
+                          }
+                          onForward={() => openForward(row.message)}
+                          onToggleStar={(next) => void toggleMessageStar(row.message.id, next)}
+                        />
+                        {/* The inline reply renders here (GmailComposeDialog portals into
+                            it), right under the message it answers. */}
+                        {row.message.id === inlineReplyAnchorId && (
+                          <div ref={setInlineReplySlot} className="border-b border-[var(--color-border)] px-4 py-4 md:px-6" />
+                        )}
+                      </Fragment>
                     )
                   )}
 
-                  <GmailInlineReply
-                    onStartReply={() => openReply("reply")}
-                    onStartReplyAll={() => openReply("replyAll")}
-                    onForward={() => openForward()}
-                  />
+                  {!inlineReplyOpen && (
+                    <GmailInlineReply
+                      onStartReply={() => openReply("reply")}
+                      onStartReplyAll={lastMessageHasReplyAll ? () => openReply("replyAll") : undefined}
+                      onForward={() => openForward()}
+                    />
+                  )}
                 </div>
               </>
             ) : (
@@ -7305,7 +7529,7 @@ export default function InboxPage() {
             )}
           </div>
         )}
-        </div>{/* end list + reading pane split */}
+        </div>{/* end list / conversation */}
       </div>{/* end right content */}
     </div>
 
@@ -7425,7 +7649,11 @@ export default function InboxPage() {
         }
         reviewDisabled={massSending ? massMergeRows.length === 0 : !singleMergeRow}
         onDiscard={discardComposeDraft}
-        placement="centered"
+        // A reply in the open conversation renders inline under its message;
+        // everything else (new mail, forward, a popped-out reply) is the modal.
+        placement={inlineReplyOpen ? "inline" : "centered"}
+        inlineContainer={inlineReplyOpen ? inlineReplySlot : undefined}
+        onPopOut={() => setComposePoppedOut(true)}
         // Normal compose merges against its one recipient's contact card, so it
         // offers the same card-backed set a campaign does. Only an imported
         // list replaces that set with its own columns.

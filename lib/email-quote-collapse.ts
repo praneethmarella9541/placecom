@@ -24,19 +24,58 @@
 const HTML_QUOTE_MARKERS: RegExp[] = [
   /<div[^>]+class="[^"]*\bgmail_quote\b[^"]*"[^>]*>/i,
   /<blockquote[^>]+type=["']cite["'][^>]*>/i,
+  // Outlook's reply header block, and Zoho Mail's quoted-history wrapper.
+  /<div[^>]+id="divRplyFwdMsg"[^>]*>/i,
+  /<div[^>]+class="[^"]*\bzmail_extra\b[^"]*"[^>]*>/i,
 ];
+
+/**
+ * Clients that mark nothing: a plain `<blockquote>` right after an attribution
+ * line — Zoho Desk's "---- on Thu, 03 Dec 2026 14:20:14 +0530 "Name"<a@b> wrote ----",
+ * or "On …, … wrote:". Gmail keeps that line and hides the quote from the
+ * blockquote on, so this cuts at the blockquote, not at the line.
+ */
+const ATTRIBUTION_RE = /\bwrote\b\s*(?:-{2,}|:)?/i;
+/** How far after the attribution the blockquote may start (markup between them). */
+const ATTRIBUTION_TO_QUOTE_MAX = 1500;
+
+/**
+ * Outlook replies that mark nothing either: an "-----Original Message-----"
+ * divider, or (without one) a bold "From:" header followed closely by a bold
+ * "Sent:"/"Date:". Gmail hides from there on, so the quote starts at that point.
+ */
+function outlookHeaderStart(html: string): number {
+  const divider = /-{2,}(?:\s|&nbsp;)*Original Message(?:\s|&nbsp;)*-{2,}/i.exec(html);
+  if (divider) return divider.index;
+  const header = /<(b|strong)\b[^>]*>\s*From:\s*<\/\1>[\s\S]{0,400}?<(b|strong)\b[^>]*>\s*(?:Sent|Date):\s*<\/\2>/i.exec(html);
+  return header ? header.index : -1;
+}
+
+function attributedQuoteStart(html: string): number {
+  const attribution = ATTRIBUTION_RE.exec(html);
+  if (!attribution) return -1;
+  const quote = html.slice(attribution.index).search(/<blockquote\b/i);
+  if (quote < 0 || quote > ATTRIBUTION_TO_QUOTE_MAX) return -1;
+  return attribution.index + quote;
+}
 
 function visibleTextLength(html: string): number {
   return html.replace(/<[^>]*>/g, "").replace(/&[a-z]+;/gi, " ").trim().length;
 }
 
 export function collapseQuotedHtml(html: string): string {
-  for (const marker of HTML_QUOTE_MARKERS) {
-    const match = marker.exec(html);
-    if (!match || match.index === undefined) continue;
-
-    const before = html.slice(0, match.index);
-    const quoted = html.slice(match.index);
+  // The earliest of the markers found: an Outlook reply quoting a Gmail message
+  // carries both, and its own header comes first.
+  const at = Math.min(
+    ...[
+      ...HTML_QUOTE_MARKERS.map((marker) => marker.exec(html)?.index ?? -1),
+      attributedQuoteStart(html),
+      outlookHeaderStart(html),
+    ].filter((i) => i >= 0)
+  );
+  if (Number.isFinite(at)) {
+    const before = html.slice(0, at);
+    const quoted = html.slice(at);
     // A pure forward (no new text of its own) has nothing to show if the
     // whole thing collapses — leave it expanded rather than rendering what
     // looks like an empty message.
@@ -84,4 +123,20 @@ export function splitPlainTextQuote(text: string): { main: string; quoted: strin
   if (main.trim().length < 2) return { main: text, quoted: null };
 
   return { main, quoted };
+}
+
+/**
+ * A one-line preview without its quoted tail. Gmail's API snippet for a reply runs
+ * on into the quote ("Thanks … payment On Wed, Dec 2, 2026 at 11:26 AM RuPay
+ * Support <…> wrote: Dear Sir/Madam …"); Gmail's own collapsed message stops at
+ * the attribution. Cut there — or at an "-----Original Message-----" divider —
+ * unless that would leave nothing.
+ */
+export function trimQuotedPreview(text: string): string {
+  const cut = text.search(
+    /\s(?:-{2,}\s*)?on\s.{4,160}?\bwrote\b|\s-{2,}\s*original message\s*-{2,}/i
+  );
+  if (cut < 0) return text;
+  const head = text.slice(0, cut).trim();
+  return head.length >= 2 ? head : text;
 }

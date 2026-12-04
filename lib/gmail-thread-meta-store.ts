@@ -32,6 +32,26 @@ const PURGE_PROBABILITY = 0.01;
 
 let unavailable = false;
 let lastWarnAt = 0;
+/**
+ * Whether label_dates (migration 0085) exists. Without it the store still runs,
+ * just without those dates — Important/Starred/Sent then fall back to the latest
+ * message — rather than switching off and sending every row to Gmail.
+ */
+let labelDatesColumn = true;
+
+const BASE_COLUMNS =
+  "thread_id, history_id, subject, from_header, last_date, inbox_date, label_ids, unread, starred, important, has_attachments, participants, message_count";
+
+function isMissingLabelDates(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String((e as { message?: string } | null)?.message ?? e ?? "");
+  return /label_dates/i.test(msg);
+}
+
+function dropLabelDatesColumn(): void {
+  if (!labelDatesColumn) return;
+  labelDatesColumn = false;
+  console.warn(`[thread-meta-store] ${TABLE}.label_dates is missing — storing rows without it until restart (apply migration 0085).`);
+}
 
 type Row = {
   thread_id: string;
@@ -41,6 +61,8 @@ type Row = {
   last_date: string;
   /** NULL on rows written before migration 0084 — those are treated as a miss. */
   inbox_date: string | null;
+  /** NULL on rows written before migration 0085 — treated as a miss too. Not selected while the column is missing. */
+  label_dates?: Record<string, string> | null;
   label_ids: string[];
   unread: boolean;
   starred: boolean;
@@ -81,6 +103,7 @@ function rowToMeta(r: Row): ThreadMeta {
     from: r.from_header,
     date: r.last_date,
     inboxDate: r.inbox_date ?? undefined,
+    labelDates: r.label_dates ?? undefined,
     labelIds: r.label_ids ?? [],
     unread: r.unread,
     starred: r.starred,
@@ -93,7 +116,7 @@ function rowToMeta(r: Row): ThreadMeta {
 
 function metaToRow(mailbox: string, it: StoredMetaItem) {
   const m = it.meta;
-  return {
+  const row = {
     mailbox_owner_id: mailbox,
     thread_id: it.threadId,
     history_id: it.historyId,
@@ -110,6 +133,7 @@ function metaToRow(mailbox: string, it: StoredMetaItem) {
     message_count: m.messageCount ?? 0,
     fetched_at: new Date().toISOString(),
   };
+  return labelDatesColumn ? { ...row, label_dates: m.labelDates ?? {} } : row;
 }
 
 /**
@@ -131,19 +155,27 @@ export async function hydrateThreadMetaFromStore(
     const svc = createServiceSupabase();
     const ids = Array.from(wanted.keys());
     for (let i = 0; i < ids.length; i += IN_CHUNK) {
-      const { data, error } = await svc
-        .from(TABLE)
-        .select(
-          "thread_id, history_id, subject, from_header, last_date, inbox_date, label_ids, unread, starred, important, has_attachments, participants, message_count"
-        )
-        .eq("mailbox_owner_id", mailboxKey)
-        .in("thread_id", ids.slice(i, i + IN_CHUNK))
-        .abortSignal(AbortSignal.timeout(READ_TIMEOUT_MS));
+      const chunk = ids.slice(i, i + IN_CHUNK);
+      const read = (withLabelDates: boolean) =>
+        svc
+          .from(TABLE)
+          .select(withLabelDates ? `${BASE_COLUMNS}, label_dates` : BASE_COLUMNS)
+          .eq("mailbox_owner_id", mailboxKey)
+          .in("thread_id", chunk)
+          .abortSignal(AbortSignal.timeout(READ_TIMEOUT_MS));
+      let { data, error } = await read(labelDatesColumn);
+      if (error && labelDatesColumn && isMissingLabelDates(error)) {
+        dropLabelDatesColumn();
+        ({ data, error } = await read(false));
+      }
       if (error) throw error;
-      for (const r of (data ?? []) as Row[]) {
+      for (const r of (data ?? []) as unknown as Row[]) {
         if (wanted.get(r.thread_id) !== r.history_id) continue; // thread changed since — a miss
         // Written before migration 0084: old-style dates and no inbox date — refetch once.
         if (r.inbox_date === null) continue;
+        // Written before migration 0085: no per-label dates, so Important/Starred/Sent
+        // would show the latest message — refetch once.
+        if (labelDatesColumn && r.label_dates == null) continue;
         setCachedThreadMeta(mailboxKey, r.thread_id, r.history_id, rowToMeta(r));
         hits++;
       }
@@ -163,12 +195,18 @@ export async function saveThreadMetaToStore(
   try {
     const svc = createServiceSupabase();
     for (let i = 0; i < items.length; i += UPSERT_CHUNK) {
-      const { error } = await svc
-        .from(TABLE)
-        .upsert(items.slice(i, i + UPSERT_CHUNK).map((it) => metaToRow(mailboxKey, it)), {
-          onConflict: "mailbox_owner_id,thread_id",
-        })
-        .abortSignal(AbortSignal.timeout(WRITE_TIMEOUT_MS));
+      const write = () =>
+        svc
+          .from(TABLE)
+          .upsert(items.slice(i, i + UPSERT_CHUNK).map((it) => metaToRow(mailboxKey, it)), {
+            onConflict: "mailbox_owner_id,thread_id",
+          })
+          .abortSignal(AbortSignal.timeout(WRITE_TIMEOUT_MS));
+      let { error } = await write();
+      if (error && labelDatesColumn && isMissingLabelDates(error)) {
+        dropLabelDatesColumn();
+        ({ error } = await write());
+      }
       if (error) throw error;
     }
     if (Math.random() < PURGE_PROBABILITY) void purgeStaleThreadMeta();

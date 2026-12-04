@@ -6,6 +6,8 @@
 export type MailThreadCachePayload = {
   messages: Record<string, unknown>[];
   labelIds: string[];
+  /** The thread's historyId when fetched (absent on copies saved before it was recorded). */
+  historyId?: string;
 };
 
 const STORAGE_KEY = "placecom:mail-thread-bodies";

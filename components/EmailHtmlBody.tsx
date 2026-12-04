@@ -224,6 +224,11 @@ export function EmailHtmlBody({
     /* Templates that pin body width + overflow:hidden would clip the scaled-to-fit content. */
     html, body { overflow: visible !important; max-width: none !important; }
     body { overflow-wrap: break-word; word-wrap: break-word; }
+    /* Gmail's default for mail that names no font (plain replies, help-desk
+       messages): Arial at 14px. Without it the frame fell back to the browser's
+       Times New Roman. This sits before the email's own CSS (prepared.styles,
+       below) and inline styles, so any font a message chooses still wins. */
+    body { font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.5; color: #222; }
     img { max-width: 100%; height: auto; }
     /* Gmail-style "···" quoted-history toggle — see lib/email-quote-collapse.ts.
        The browser's native <details> behavior already hides non-summary
@@ -372,7 +377,8 @@ export function EmailHtmlBody({
 
   if (!html || !prepared) {
     return (
-      <div className="mt-3 max-w-[680px] text-[14px] leading-relaxed text-[#202124]">
+      // Same as the HTML frame's default, and Gmail's: Arial, 14px.
+      <div className="mt-3 max-w-[680px] [font-family:Arial,Helvetica,sans-serif] text-[14px] leading-relaxed text-[#202124]">
         <div
           className="whitespace-pre-wrap break-words [&_a]:text-[#1a73e8] [&_a]:underline"
           dangerouslySetInnerHTML={{ __html: linkifiedPlain || "(empty body)" }}

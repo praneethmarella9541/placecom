@@ -29,6 +29,67 @@ export function formatDate(iso: string | null | undefined): string {
   }
 }
 
+/**
+ * A mail list date the way Gmail shows it: the time for today ("12:03 PM"),
+ * month and day earlier this year ("Dec 3"), a short date before that
+ * ("3/12/25"). Pair with formatDate() in a title for the full value on hover.
+ */
+export function formatMailListDate(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  try {
+    if (d.toDateString() === now.toDateString()) {
+      return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(d);
+    }
+    if (d.getFullYear() === now.getFullYear()) {
+      return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(d);
+    }
+    return new Intl.DateTimeFormat(undefined, { dateStyle: "short" }).format(d);
+  } catch {
+    return formatDate(iso);
+  }
+}
+
+/**
+ * A message's date in an open conversation, the way Gmail shows it:
+ *   today            → "1:58 PM (11 minutes ago)"
+ *   the last 7 days  → "Thu, Dec 3, 2:20 PM (23 hours ago)"
+ *   earlier this year → "Sun, Oct 18, 11:06 PM"
+ *   other years      → "Tue, Dec 18, 2018, 5:58 PM"
+ * Minutes and hours round down, as Gmail's do (23h 49m reads "23 hours ago");
+ * past 24 hours it counts calendar days.
+ */
+export function formatMessageHeaderDate(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  try {
+    const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(d);
+    const ageMs = Math.max(0, now.getTime() - d.getTime());
+    const minutes = Math.floor(ageMs / 60_000);
+    const hours = Math.floor(minutes / 60);
+    // Past a day Gmail counts calendar days: 4 days 22 hours ago on 29 Nov, seen on
+    // 4 Dec, reads "5 days ago".
+    const midnight = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((midnight(now) - midnight(d)) / 86_400_000);
+    const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+    const ago = hours < 1 ? plural(minutes, "minute") : hours < 24 ? plural(hours, "hour") : plural(days, "day");
+
+    if (d.toDateString() === now.toDateString()) return `${time} (${ago})`;
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const day = new Intl.DateTimeFormat(undefined, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      ...(sameYear ? {} : { year: "numeric" }),
+    }).format(d);
+    return days < 7 ? `${day}, ${time} (${ago})` : `${day}, ${time}`;
+  } catch {
+    return formatDate(iso);
+  }
+}
+
 /** Fixed en-US so weekday and month names read consistently in calendar UI. */
 export function formatCalendarDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";

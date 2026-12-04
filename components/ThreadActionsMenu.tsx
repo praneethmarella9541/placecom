@@ -8,7 +8,8 @@ import { cn } from "@/lib/utils";
 
 type ThreadActionsMenuProps = {
   onReply: () => void;
-  onReplyAll: () => void;
+  /** Omit when Reply all would reach nobody Reply doesn't — Gmail hides it then. */
+  onReplyAll?: () => void;
   onForward: () => void;
   className?: string;
   /** Smaller trigger, for sitting inside a message header rather than the thread title. */
@@ -74,11 +75,13 @@ export function ThreadActionsMenu({
             label={titleCase("Reply")}
             onClick={() => run(onReply)}
           />
-          <MenuItem
-            icon={<IconReplyAll className="h-[18px] w-[18px] text-[#5f6368]" />}
-            label={titleCase("Reply all")}
-            onClick={() => run(onReplyAll)}
-          />
+          {onReplyAll && (
+            <MenuItem
+              icon={<IconReplyAll className="h-[18px] w-[18px] text-[#5f6368]" />}
+              label={titleCase("Reply all")}
+              onClick={() => run(onReplyAll)}
+            />
+          )}
           <MenuItem
             icon={<IconForward className="h-[18px] w-[18px] text-[#5f6368]" />}
             label={titleCase("Forward")}

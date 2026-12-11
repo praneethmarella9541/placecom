@@ -352,10 +352,45 @@ async function loadCompleteBuffer(
     /* try supabase */
   }
 
+  // Not on this instance: fetch the parts from Supabase Storage. Every download is outgoing data
+  // we pay for, and a mass send asks for the same file once per recipient, so the result is kept
+  // on this instance's disk (below) and the next request here reads it from there instead.
+  // Requests for the same file arriving together share one download.
+  const pending = downloadsInFlight.get(uploadId);
+  if (pending) return pending;
+  const download = (async () => {
+    try {
+      const buf = await supabaseReadFile(userId, uploadId, meta.totalSize);
+      if (buf) await keepOnDisk(userId, uploadId, meta, buf);
+      return buf;
+    } catch {
+      return null;
+    }
+  })().finally(() => downloadsInFlight.delete(uploadId));
+  downloadsInFlight.set(uploadId, download);
+  return download;
+}
+
+/** Downloads from Supabase happening right now, by upload id. */
+const downloadsInFlight = new Map<string, Promise<Buffer | null>>();
+
+/**
+ * Saves a completed upload that was fetched from Supabase to this instance's disk, where the next
+ * read finds it (data file and metadata, which keeps the original creation time so the usual
+ * clean-up still removes it). Written under a temporary name and renamed, so a read never sees a
+ * half-written file. Best-effort: if the disk is full or read-only the send still works, it just
+ * downloads again next time.
+ */
+async function keepOnDisk(userId: string, uploadId: string, meta: StagedMeta, buf: Buffer): Promise<void> {
   try {
-    return await supabaseReadFile(userId, uploadId, meta.totalSize);
+    const dir = dirFor(userId, uploadId);
+    await fs.mkdir(dir, { recursive: true });
+    const tmp = path.join(dir, `data.${randomUUID()}.tmp`);
+    await fs.writeFile(tmp, buf);
+    await fs.rename(tmp, dataFilePath(userId, uploadId));
+    await writeMetaDisk({ ...meta, received: Math.max(meta.received, meta.totalSize) }, uploadId);
   } catch {
-    return null;
+    /* keep going without a local copy */
   }
 }
 

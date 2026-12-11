@@ -90,14 +90,53 @@ type TrackedEmail = {
   sent_at: string;
 };
 
-/** Recent team emails a notice could be about. Falls back to the pre-0071 columns when that migration isn't applied yet. */
-async function recentTeamEmails(svc: SupabaseClient, teamUserIds: string[]): Promise<{ rows: TrackedEmail[]; perAddress: boolean }> {
+/**
+ * Plain addresses written anywhere in the notices: the failed recipient is one of
+ * them. Restricted to characters that are safe inside a PostgREST filter value
+ * (no commas, parentheses, quotes or `%`), and capped, since a notice that quotes
+ * the original headers lists a handful at most.
+ */
+const NOTICE_ADDRESS_RE = /[a-z0-9._+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/g;
+const MAX_NOTICE_ADDRESSES = 15;
+
+export function addressesInNotices(notices: ThreadMessageView[]): string[] {
+  const text = notices.map((m) => `${m.subject || ""} ${m.body || ""}`).join("\n").toLowerCase();
+  const found = new Set<string>();
+  for (const match of text.match(NOTICE_ADDRESS_RE) ?? []) {
+    const addr = match.replace(/^[._-]+|[._-]+$/g, "");
+    if (!addr.includes("@") || isBounceSender(addr)) continue;
+    found.add(addr);
+    if (found.size >= MAX_NOTICE_ADDRESSES) break;
+  }
+  return Array.from(found);
+}
+
+/**
+ * Recent team emails a notice could be about: only those with one of the
+ * notice's addresses in To, CC or BCC, newest first. (This used to read every
+ * email the team sent in the lookback window on every call — on a busy team,
+ * hundreds of thousands of rows a day of database egress — and was silently cut
+ * at PostgREST's 1,000-row cap besides, so most matches were never found.)
+ * `ilike` is a loose pre-filter; the exact whole-address match happens in the
+ * caller. Falls back to the pre-0071 columns when that migration isn't applied yet.
+ */
+async function recentTeamEmails(
+  svc: SupabaseClient,
+  teamUserIds: string[],
+  candidates: string[]
+): Promise<{ rows: TrackedEmail[]; perAddress: boolean }> {
   const since = new Date(Date.now() - LOOKBACK_DAYS * 86_400_000).toISOString();
+  const addressFilter = candidates
+    .flatMap((a) => [`to_address.ilike.*${a}*`, `cc_address.ilike.*${a}*`, `bcc_address.ilike.*${a}*`])
+    .join(",");
   const full = await svc
     .from("email_tracking")
     .select("id, to_address, cc_address, bcc_address, bounced_recipients, bounced, sent_at")
     .in("user_id", teamUserIds)
-    .gte("sent_at", since);
+    .gte("sent_at", since)
+    .or(addressFilter)
+    .order("sent_at", { ascending: false })
+    .limit(200);
   if (!full.error) return { rows: (full.data ?? []) as TrackedEmail[], perAddress: true };
 
   // Without per-address columns an email can only be bounced once, as a whole.
@@ -106,7 +145,10 @@ async function recentTeamEmails(svc: SupabaseClient, teamUserIds: string[]): Pro
     .select("id, to_address, sent_at")
     .in("user_id", teamUserIds)
     .eq("bounced", false)
-    .gte("sent_at", since);
+    .gte("sent_at", since)
+    .or(candidates.map((a) => `to_address.ilike.*${a}*`).join(","))
+    .order("sent_at", { ascending: false })
+    .limit(200);
   return { rows: (legacy.data ?? []) as TrackedEmail[], perAddress: false };
 }
 
@@ -115,45 +157,71 @@ async function recentTeamEmails(svc: SupabaseClient, teamUserIds: string[]): Pro
  * belongs to: the most recent email sent before the notice that had that
  * address in To, CC or BCC and doesn't already have it recorded. Anyone on
  * the team may have sent it. Returns whether something was recorded.
+ *
+ * Emails are read from the database ONCE. `maxMarks` > 1 repeats the matching
+ * on that copy, so a notice that applies to several emails to the same address
+ * is settled without reading the table again for each one (it used to run this
+ * whole function, table read included, in a loop of up to ten).
  */
 export async function markBounceFromNotice(
   svc: SupabaseClient,
   teamUserIds: string[],
-  messages: ThreadMessageView[]
+  messages: ThreadMessageView[],
+  opts: { maxMarks?: number } = {}
 ): Promise<boolean> {
+  const maxMarks = Math.max(1, opts.maxMarks ?? 1);
   // Delay notices ("will keep trying") aren't failures — the email may still arrive.
   const notices = messages.filter((m) => isBounceSender(m.from.toLowerCase()) && !isDelayNotice(m));
   if (notices.length === 0 || teamUserIds.length === 0) return false;
 
-  const { rows, perAddress } = await recentTeamEmails(svc, teamUserIds);
+  const candidates = addressesInNotices(notices);
+  if (candidates.length === 0) return false;
+
+  const { rows, perAddress } = await recentTeamEmails(svc, teamUserIds, candidates);
   if (rows.length === 0) return false;
 
   // Only notices that arrived after the oldest email in question can be about it.
   const oldest = Math.min(...rows.map((r) => Date.parse(r.sent_at) || Date.now()));
   const relevant = notices.filter((m) => (Date.parse(m.date) || Date.now()) >= oldest);
-  const withRecipients = rows.map((r) => ({ ...r, recipients: allRecipients(r) }));
-  const allAddresses = Array.from(new Set(withRecipients.flatMap((r) => r.recipients)));
-  const failed = addressNamedInNotice(relevant, allAddresses);
-  if (!failed) return false;
-
   const noticeAt = Math.max(...relevant.map((m) => Date.parse(m.date) || 0)) || Date.now();
-  const target = withRecipients
-    .filter((r) => r.recipients.includes(failed))
-    .filter((r) => !(r.bounced_recipients ?? []).includes(failed))
-    .filter((r) => (Date.parse(r.sent_at) || 0) <= noticeAt)
-    .sort((a, b) => b.sent_at.localeCompare(a.sent_at))[0];
-  if (!target) return false;
+
+  // What to write per email: the working copy keeps each pass seeing the
+  // earlier ones, as separate database reads would have.
+  let pool = rows.map((r) => ({ ...r, recipients: allRecipients(r) }));
+  const writes = new Map<string, { bounced_recipients: string[] }>();
+  for (let pass = 0; pass < maxMarks; pass++) {
+    const failed = addressNamedInNotice(relevant, Array.from(new Set(pool.flatMap((r) => r.recipients))));
+    if (!failed) break;
+    const target = pool
+      .filter((r) => r.recipients.includes(failed))
+      .filter((r) => !(r.bounced_recipients ?? []).includes(failed))
+      .filter((r) => (Date.parse(r.sent_at) || 0) <= noticeAt)
+      .sort((a, b) => b.sent_at.localeCompare(a.sent_at))[0];
+    if (!target) break;
+    const recorded = [...(target.bounced_recipients ?? []), failed];
+    writes.set(target.id, { bounced_recipients: recorded });
+    // Without per-address columns an email bounces once, as a whole, and
+    // drops out of the candidates (the query used to exclude it).
+    pool = perAddress
+      ? pool.map((r) => (r.id === target.id ? { ...r, bounced_recipients: recorded } : r))
+      : pool.filter((r) => r.id !== target.id);
+  }
+  if (writes.size === 0) return false;
 
   const now = new Date().toISOString();
-  const { error } = await svc
-    .from("email_tracking")
-    .update(
-      perAddress
-        ? { bounced: true, bounced_at: now, bounced_recipients: [...(target.bounced_recipients ?? []), failed] }
-        : { bounced: true, bounced_at: now }
+  const results = await Promise.all(
+    Array.from(writes.entries()).map(([id, w]) =>
+      svc
+        .from("email_tracking")
+        .update(
+          perAddress
+            ? { bounced: true, bounced_at: now, bounced_recipients: w.bounced_recipients }
+            : { bounced: true, bounced_at: now }
+        )
+        .eq("id", id)
     )
-    .eq("id", target.id);
-  return !error;
+  );
+  return results.some((r) => !r.error);
 }
 
 /**
@@ -185,7 +253,7 @@ export async function sweepBounceNotices(
         // A notice may name several failed addresses (several emails, or one
         // email's To/CC/BCC); record each until nothing more matches.
         let matched = false;
-        for (let i = 0; i < 10 && (await markBounceFromNotice(svc, team, messages)); i++) matched = true;
+        matched = await markBounceFromNotice(svc, team, messages, { maxMarks: 10 });
         rememberHandled(notice.id, matched);
       } catch {
         // Unreadable right now — try again on a later list load.

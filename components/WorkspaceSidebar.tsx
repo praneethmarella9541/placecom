@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  BarChart3,
   BookText,
   Calendar,
   ChevronDown,
@@ -42,6 +43,7 @@ import { formatPhone } from "@/lib/phone-contacts-display";
 const adminLink = { href: "/admin/team", label: "Team", Icon: Users } as const;
 const connectorsLink = { href: "/admin/connectors", label: "Connectors", Icon: Plug } as const;
 const configsLink = { href: "/configs", label: "Configs", Icon: SlidersHorizontal } as const;
+const myAnalyticsLink = { href: "/analytics", label: "My Analytics", Icon: BarChart3 } as const;
 
 const commsNav = [
   { href: "/inbox", label: "Mail", Icon: Mail },
@@ -460,10 +462,13 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
         const feature = pathToFeature(l.href);
         return !feature || !hidden.has(feature);
       });
-    return workspaceNavGroups.map((group) => ({
+    const visible: NavGroupLinks[] = workspaceNavGroups.map((group) => ({
       label: group.label,
       items: filter(group.items),
     }));
+    // Members only: admins reach the whole team's analytics from Team.
+    if (me && me.role !== "admin") visible.push({ label: "Insights", items: [{ ...myAnalyticsLink }] });
+    return visible;
   }, [me]);
 
   /**

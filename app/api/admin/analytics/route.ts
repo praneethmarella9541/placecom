@@ -6,6 +6,7 @@ import { resolveCompanyNames } from "@/lib/company-enrichment";
 import { personalEmailCompanyLabel } from "@/lib/personal-email-domains";
 import { countEmailsByCompany, countEmailsByMember, type Outcomes, type ResponseRow, type SequenceSendRow, type TrackingRow, type CompanyEmailCounts } from "@/lib/analytics-emails";
 import { dbErrorMessage } from "@/lib/api-error";
+import { teamAveragePoints } from "@/lib/analytics-chart";
 
 export const runtime = "nodejs";
 
@@ -100,12 +101,15 @@ export async function GET(request: Request) {
     mark = now;
   };
 
-  // Sign-in only here; the admin check rides on the roster query below (it
-  // returns the caller's own profile), saving a sequential round trip.
+  // An admin sees the whole team; a member sees only themselves, plus the team's
+  // daily average (never a colleague's own numbers). The role check
+  // rides on the roster query below (it returns the caller's own profile),
+  // saving a sequential round trip. The service role bypasses RLS, so this
+  // route is what keeps one member's numbers from another.
   const authed = await getAuthedRequest(request);
   lap("auth");
   if (!authed) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const adminId = authed.user.id;
+  const callerId = authed.user.id;
 
   let svc: ReturnType<typeof createServiceSupabase>;
   try {
@@ -163,7 +167,7 @@ export async function GET(request: Request) {
     svc
       .from("profiles")
       .select(columns)
-      .or(`id.eq.${adminId},mailbox_owner_id.eq.${adminId}`)
+      .or(`id.eq.${callerId},mailbox_owner_id.eq.${callerId}`)
       .order("created_at", { ascending: true }) as unknown as PromiseLike<{
         data: Record<string, unknown>[] | null;
         error: { message: string } | null;
@@ -176,13 +180,22 @@ export async function GET(request: Request) {
   if (profileErr) {
     return NextResponse.json({ error: profileErr.message }, { status: 500 });
   }
-  if ((profiles ?? []).find((p) => p.id === adminId)?.role !== "admin") {
-    return NextResponse.json({ error: "Admin only" }, { status: 403 });
+  const caller = (profiles ?? []).find((p) => p.id === callerId);
+  const isAdmin = caller?.role === "admin";
+  // The team's mailbox belongs to the admin; sequence mail is filed under it.
+  const mailboxOwnerId = isAdmin ? callerId : (caller?.mailbox_owner_id as string | null | undefined);
+  if (!caller || !mailboxOwnerId) {
+    return NextResponse.json({ error: "You are not part of a team." }, { status: 403 });
+  }
+  if (!isAdmin && requestedUserId && requestedUserId !== callerId) {
+    return NextResponse.json({ error: "You can only see your own analytics." }, { status: 403 });
   }
 
-  const teamProfiles = (profiles ?? []).filter(
-    (p) => requestedUserId ? p.id === requestedUserId : (p.role as string) !== "admin"
-  );
+  const teamProfiles = !isAdmin
+    ? [caller]
+    : (profiles ?? []).filter(
+        (p) => requestedUserId ? p.id === requestedUserId : (p.role as string) !== "admin"
+      );
   const teamUserIds = teamProfiles.map((p) => p.id as string);
   if (requestedUserId && !(profiles ?? []).some((p) => p.id === requestedUserId)) {
     return NextResponse.json({ error: "User not in your team" }, { status: 403 });
@@ -195,7 +208,20 @@ export async function GET(request: Request) {
       to: toUtc.toISOString().slice(0, 10),
     });
   }
-  const userIdsForQuery = teamUserIds;
+  // A member's chart carries the team average, so their colleagues' activity is
+  // counted too; only the average and their own row leave this route.
+  let averageIds: string[] = [];
+  if (!isAdmin && !wantCompanies) {
+    const { data: mates, error: matesErr } = await svc
+      .from("profiles")
+      .select("id, role")
+      .eq("mailbox_owner_id", mailboxOwnerId);
+    if (matesErr) {
+      return NextResponse.json({ error: dbErrorMessage(matesErr) }, { status: 500 });
+    }
+    averageIds = (mates ?? []).filter((p) => p.role !== "admin").map((p) => p.id as string);
+  }
+  const userIdsForQuery = Array.from(new Set([...teamUserIds, ...averageIds]));
 
   lap("roster");
   if (allTime) {
@@ -211,7 +237,7 @@ export async function GET(request: Request) {
   // auth.admin.listUsers (which pages through ALL auth users) to per-team
   // getUserById calls cuts the slow path: we only fetch the team's emails,
   // and these run alongside the activity queries.
-  const emailPromises = userIdsForQuery.map((uid) =>
+  const emailPromises = teamUserIds.map((uid) =>
     svc.auth.admin
       .getUserById(uid)
       .then((r) => [uid, r.data.user?.email ?? null] as const)
@@ -274,7 +300,7 @@ export async function GET(request: Request) {
       svc
         .from("sequence_sends")
         .select("id, enrollment_id, created_at, tracking_id, gmail_thread_id, sequence_enrollments(enrolled_by, status, last_sent_at, email), sequences(created_by), email_tracking(opened)")
-        .eq("mailbox_owner_id", adminId)
+        .eq("mailbox_owner_id", mailboxOwnerId)
         .eq("status", "sent")
         .gte("created_at", sinceIso)
         .lt("created_at", queryUpperIso)
@@ -329,7 +355,7 @@ export async function GET(request: Request) {
 
   const emailCounts = countEmailsByMember({
     userIds: userIdsForQuery,
-    mailboxOwnerId: adminId,
+    mailboxOwnerId,
     tracking: emailsRes.data,
     sequenceSends: seqRes.data,
     responses: responsesRes.data,
@@ -343,7 +369,7 @@ export async function GET(request: Request) {
     jobsByUser.set(r.user_id, list);
   }
 
-  const result: UserAnalytics[] = userIdsForQuery.map((uid) => {
+  const counted: UserAnalytics[] = userIdsForQuery.map((uid) => {
     const profile = teamProfiles.find((p) => p.id === uid);
     const series = emptySeries(fromUtc, toUtc);
     const dayIdx = new Map(series.map((s, i) => [s.date, i]));
@@ -405,6 +431,11 @@ export async function GET(request: Request) {
     };
   });
 
+  const result = counted.filter((u) => teamUserIds.includes(u.userId));
+  const teamAverage = averageIds.length
+    ? teamAveragePoints(counted.filter((u) => averageIds.includes(u.userId)).map((u) => u.series))
+    : undefined;
+
   // Account-level totals (sum across all team members)
   const accountTotals = result.reduce(
     (acc, u) => ({
@@ -431,7 +462,7 @@ export async function GET(request: Request) {
   const breakdown = wantCompanies
     ? countEmailsByCompany({
         userId: requestedUserId as string,
-        mailboxOwnerId: adminId,
+        mailboxOwnerId,
         tracking: emailsRes.data,
         sequenceSends: seqRes.data,
         responses: responsesRes.data,
@@ -443,6 +474,7 @@ export async function GET(request: Request) {
   return NextResponse.json(
     {
       users: result,
+      ...(teamAverage ? { teamAverage } : {}),
       ...(breakdown ? { companies, companyEmails: breakdown.emails, multiCompanyEmails: breakdown.multiCompanyEmails } : {}),
       accountTotals,
       windowDays,

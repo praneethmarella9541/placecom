@@ -31,7 +31,7 @@ const TH = "px-4 py-3 text-[11px] font-semibold uppercase tracking-widest text-[
  * domain, named from the shared company cache, then logo.dev). Loads on its own
  * request so the summary above never waits on company-name lookups.
  */
-export function MemberCompanies({ userId, range }: { userId: string; range: DateRange }) {
+export function MemberCompanies({ userId, range, self = false }: { userId: string; range: DateRange; self?: boolean }) {
   const [rows, setRows] = useState<CompanyRow[] | null>(null);
   /** Emails counted, and how many of them went to more than one company (so appear under each). */
   const [tally, setTally] = useState<{ emails: number; multi: number } | null>(null);
@@ -90,7 +90,7 @@ export function MemberCompanies({ userId, range }: { userId: string; range: Date
   const pager =
     total > PAGE_SIZE ? (
       <div className="flex shrink-0 items-center gap-1 text-[12px] text-[var(--color-text-muted)]">
-        <span className={`mr-1 tabular-nums ${loading ? "opacity-60" : ""}`}>
+        <span className="mr-1 tabular-nums">
           {(current * PAGE_SIZE + 1).toLocaleString("en-IN")}–{Math.min((current + 1) * PAGE_SIZE, total).toLocaleString("en-IN")} of{" "}
           {total.toLocaleString("en-IN")}
         </span>
@@ -130,7 +130,7 @@ export function MemberCompanies({ userId, range }: { userId: string; range: Date
                 ]
                   .filter(Boolean)
                   .join(" · ")
-              : "Who this member's emails went to"}
+              : self ? "Who your emails went to" : "Who this member's emails went to"}
             {loading && rows && (
               <span className="ml-2 inline-flex items-center gap-1 text-[var(--color-text-faint)]" role="status">
                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
@@ -160,31 +160,31 @@ export function MemberCompanies({ userId, range }: { userId: string; range: Date
               />
             </div>
           )}
-          {pager}
+          {!loading && pager}
         </div>
       </div>
 
       {error && (
         <div className="px-6 py-4 text-[13px] text-[var(--color-danger)]">{error}</div>
       )}
-      {loading && !rows && !error && (
+      {loading && !error && (
         <div className="space-y-2 px-6 py-4" aria-hidden>
           {[0, 1, 2].map((i) => <div key={i} className="skeleton-shimmer h-10 rounded-lg" />)}
         </div>
       )}
-      {rows && rows.length === 0 && !error && (
+      {!loading && rows && rows.length === 0 && !error && (
         <p className="px-6 py-10 text-center text-[13px] text-[var(--color-text-muted)]">No emails in this range.</p>
       )}
 
       <div ref={resultsRef} style={resultsMinHeight ? { minHeight: resultsMinHeight } : undefined}>
-      {rows && rows.length > 0 && total === 0 && (
+      {!loading && rows && rows.length > 0 && total === 0 && (
         <p className="px-6 py-10 text-center text-[13px] text-[var(--color-text-muted)]">
           No companies match &ldquo;{search.trim()}&rdquo;.
         </p>
       )}
 
-      {rows && total > 0 && (
-        <div className={`overflow-x-auto transition-opacity ${loading ? "opacity-60" : ""}`}>
+      {!loading && rows && total > 0 && (
+        <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-[13px]">
             <thead>
               <tr className="border-b border-[var(--color-border)] text-left">

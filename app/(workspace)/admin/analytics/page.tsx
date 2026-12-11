@@ -185,7 +185,7 @@ export default function AdminAnalyticsPage() {
     const cached = rangeCache.current.get(qs);
     setError(null);
     if (cached) apply(cached);
-    // Only dim when there's nothing for this range on screen yet.
+    // Only show the loading screen when there's nothing for this range on screen yet.
     setLoading(!cached);
     try {
       // Shared with hover-prefetch and the member pages (lib/analytics-prefetch.ts).
@@ -361,15 +361,12 @@ export default function AdminAnalyticsPage() {
 
       {/* ── Summary cards ───────────────────────────────────── */}
       <section aria-label="Summary" className="animate-fade-up relative z-10" style={{ animationDelay: "140ms", animationFillMode: "both" }}>
-        {loading && !accountTotals ? (
+        {loading ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[0, 1, 2, 3].map((i) => <div key={i} className="skeleton-shimmer h-[92px] rounded-2xl" />)}
           </div>
         ) : accountTotals ? (
-          <div
-            aria-busy={loading}
-            className={`grid grid-cols-1 gap-3 transition-opacity sm:grid-cols-2 lg:grid-cols-4 ${loading ? "opacity-60" : ""}`}
-          >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard
               icon={Mail}
               label="Emails sent"
@@ -415,11 +412,11 @@ export default function AdminAnalyticsPage() {
       </section>
 
       {/* ── Team emails over time ────────────────────────────── */}
-      {!error && (loading && users.length === 0 ? (
+      {!error && (loading ? (
         <div className="skeleton-shimmer h-[340px] rounded-2xl" />
       ) : teamPoints.length > 0 ? (
         <div className="animate-fade-up" style={{ animationDelay: "160ms", animationFillMode: "both" }}>
-          <EmailsChart points={teamPoints} loading={loading} />
+          <EmailsChart points={teamPoints} />
         </div>
       ) : null)}
 
@@ -457,7 +454,7 @@ export default function AdminAnalyticsPage() {
           </div>
         )}
 
-        {loading && !error && sorted.length === 0 && (
+        {loading && !error && (
           <div className="divide-y divide-[var(--color-border)] border-t border-[var(--color-border)]" aria-busy="true">
             {[0, 1, 2, 3, 4].map((i) => (
               <div key={i} className="flex items-center gap-3 px-5 py-3.5">
@@ -484,11 +481,8 @@ export default function AdminAnalyticsPage() {
           </div>
         )}
 
-        {!error && sorted.length > 0 && (
-          <div
-            aria-busy={loading}
-            className={`overflow-x-auto border-t border-[var(--color-border)] transition-opacity ${loading ? "opacity-60" : ""}`}
-          >
+        {!loading && !error && sorted.length > 0 && (
+          <div className="overflow-x-auto border-t border-[var(--color-border)]">
             <table className="min-w-full divide-y divide-[var(--color-border)] text-[13px]">
               <thead>
                 <tr className="bg-[var(--color-surface-offset)]/50">

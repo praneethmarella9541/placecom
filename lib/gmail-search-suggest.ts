@@ -4,6 +4,7 @@ import { extractEmailAddress } from "@/lib/email-parse";
 import { normalizeGmailSearchQuery } from "@/lib/gmail-search-query";
 import { throwIfGmailInsufficientScope } from "@/lib/gmail-scope-error";
 import { fetchGmail, GMAIL_COST } from "@/lib/gmail-quota";
+import { mixedMessageIds, threadHasRealAttachment } from "@/lib/gmail-attachment-check";
 import { describeUpstreamFetchError } from "@/lib/fetch-errors";
 import { repairMojibake } from "@/lib/mime-subject";
 
@@ -118,6 +119,7 @@ async function threadMeta(
     if (!res.ok) return null;
     const td = (await res.json()) as {
       messages?: {
+        id?: string;
         internalDate?: string;
         payload?: { headers?: GmailHeader[] };
       }[];
@@ -139,12 +141,10 @@ async function threadMeta(
       const ms = parseInt(last.internalDate, 10);
       if (!Number.isNaN(ms)) date = new Date(ms).toISOString();
     }
-    const hasAttachments = msgs.some((m) => {
-      const ct =
-        (m.payload?.headers ?? []).find((h) => (h.name || "").toLowerCase() === "content-type")
-          ?.value || "";
-      return /^multipart\/mixed/i.test(ct);
-    });
+    // multipart/mixed alone also describes newsletters with no file; confirm from the structure.
+    const mixed = mixedMessageIds(msgs);
+    const hasAttachments =
+      mixed.length > 0 && (await threadHasRealAttachment(accessToken, mixed, { mailboxKey })) !== false;
     return {
       id: threadId,
       subject,

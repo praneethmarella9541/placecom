@@ -31,6 +31,7 @@ import {
   type StoredMetaItem,
 } from "@/lib/gmail-thread-meta-store";
 import { gmailArrivalIso, gmailArrivalMs } from "@/lib/gmail-arrival-time";
+import { mixedMessageIds, threadHasRealAttachment } from "@/lib/gmail-attachment-check";
 
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 
@@ -70,9 +71,10 @@ export type ThreadListItem = {
   /** True if any message in the thread is starred. Rendered as a star icon
    *  in the row rather than a chip. */
   starred?: boolean;
-  /** Heuristic: at least one message's Content-Type is multipart/mixed
-   *  (i.e. it has an attachment). Cheap because we already fetch the
-   *  Content-Type header in the metadata call. */
+  /** At least one message carries a real attached file (not an inline picture). The header
+   *  call only shows a multipart/mixed wrapper, which newsletters use without attaching
+   *  anything, so a flagged thread is confirmed from its part structure
+   *  (lib/gmail-attachment-check.ts) before this is set. */
   hasAttachments?: boolean;
   /** Calendar invitation thread (shows calendar icon instead of paperclip in list). */
   hasCalendarInvite?: boolean;
@@ -413,9 +415,23 @@ async function fetchThreadMeta(
         { mailboxKey, cost: GMAIL_COST.threadsGet, priority, timing }
       );
       if (!res.ok) return null;
-      const meta = deriveThreadMeta((await res.json()) as RawThreadMessages);
-      setCachedThreadMeta(mailboxKey, threadId, historyId, meta);
-      if (historyId) onFetched?.({ threadId, historyId, meta });
+      const td = (await res.json()) as RawThreadMessages;
+      const meta = deriveThreadMeta(td);
+      // The header rule says "maybe"; confirm it from the message structure. If Gmail can't be
+      // asked, keep the guess but don't remember the row, so the next load asks again.
+      let confirmed = true;
+      if (meta.hasAttachments) {
+        const verdict = await threadHasRealAttachment(accessToken, mixedMessageIds(td.messages ?? []), {
+          mailboxKey,
+          priority,
+        });
+        if (verdict === null) confirmed = false;
+        else meta.hasAttachments = verdict;
+      }
+      if (confirmed) {
+        setCachedThreadMeta(mailboxKey, threadId, historyId, meta);
+        if (historyId) onFetched?.({ threadId, historyId, meta });
+      }
       onTiming?.({ ...timing, totalMs: Date.now() - startedAt });
       return meta;
     } catch {

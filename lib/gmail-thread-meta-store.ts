@@ -40,7 +40,18 @@ let lastWarnAt = 0;
 let labelDatesColumn = true;
 
 const BASE_COLUMNS =
-  "thread_id, history_id, subject, from_header, last_date, inbox_date, label_ids, unread, starred, important, has_attachments, participants, message_count";
+  "thread_id, history_id, subject, from_header, last_date, inbox_date, label_ids, unread, starred, important, has_attachments, participants, message_count, fetched_at";
+
+/**
+ * Rows saved before this instant took has_attachments from the header rule alone (multipart/mixed),
+ * which is also true of newsletters with no file. They are treated as a miss and refetched once,
+ * which confirms the flag from the message structure (lib/gmail-attachment-check.ts). Set it to
+ * the time the check is deployed; GMAIL_ATTACHMENT_CHECK_SINCE overrides it (ISO time).
+ */
+const ATTACHMENT_CHECK_SINCE_MS = (() => {
+  const t = Date.parse(process.env.GMAIL_ATTACHMENT_CHECK_SINCE || "2026-12-12T06:00:00Z");
+  return Number.isFinite(t) ? t : 0;
+})();
 
 function isMissingLabelDates(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String((e as { message?: string } | null)?.message ?? e ?? "");
@@ -70,6 +81,7 @@ type Row = {
   has_attachments: boolean;
   participants: string[];
   message_count: number;
+  fetched_at?: string | null;
 };
 
 export type StoredMetaItem = { threadId: string; historyId: string; meta: ThreadMeta };
@@ -173,6 +185,8 @@ export async function hydrateThreadMetaFromStore(
         if (wanted.get(r.thread_id) !== r.history_id) continue; // thread changed since — a miss
         // Written before migration 0084: old-style dates and no inbox date — refetch once.
         if (r.inbox_date === null) continue;
+        // Saved before the attachment flag was confirmed from the message structure — refetch once.
+        if (r.has_attachments && Date.parse(r.fetched_at ?? "") < ATTACHMENT_CHECK_SINCE_MS) continue;
         // Written before migration 0085: no per-label dates, so Important/Starred/Sent
         // would show the latest message — refetch once.
         if (labelDatesColumn && r.label_dates == null) continue;

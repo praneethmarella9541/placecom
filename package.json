@@ -24,6 +24,7 @@
     "lucide-react": "^0.462.0",
     "next": "15.5.28",
     "openai": "^6.34.0",
+    "pdfjs-dist": "^4.10.38",
     "posthog-js": "^1.418.10",
     "react": "^18",
     "react-dom": "^18",

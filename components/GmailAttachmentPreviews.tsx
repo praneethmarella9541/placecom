@@ -14,6 +14,7 @@ import {
   type AttachmentKind,
   type GmailAttachment,
 } from "@/lib/gmail-attachment-utils";
+import { pdfFirstPageThumbnail } from "@/lib/pdf-first-page";
 import { titleCase } from "@/lib/title-case";
 import { cn } from "@/lib/utils";
 
@@ -75,17 +76,34 @@ function AttachmentPreviewCard({
   const downloadUrl = gmailAttachmentUrl(messageId, attachment, true);
   const canPreview = isPreviewable(attachment.mimeType, attachment.filename);
   const isImage = kind === "image";
+  const isPdf = kind === "pdf";
 
   const [imgFailed, setImgFailed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
+  // First page of a PDF, drawn in the browser. null = not ready or not renderable (icon is shown).
+  const [pdfThumb, setPdfThumb] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isPdf) return;
+    let alive = true;
+    void pdfFirstPageThumbnail(url).then((t) => {
+      if (alive) setPdfThumb(t);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [isPdf, url]);
 
   const showImageThumb = isImage && !imgFailed;
+  const showPdfThumb = isPdf && pdfThumb !== null;
+  // Cards with a real picture get a white page-like surface instead of the tinted icon background.
+  const hasPicture = showImageThumb || showPdfThumb;
 
   return (
     <div
       className={cn(
         "group relative shrink-0 overflow-hidden rounded border border-[#dadce0] bg-white shadow-sm transition hover:shadow-md",
-        isImage ? "h-[126px] w-[168px]" : "h-[126px] w-[168px]"
+        "h-[156px] w-[200px]"
       )}
     >
       <button
@@ -98,8 +116,8 @@ function AttachmentPreviewCard({
         <div
           className={cn(
             "relative flex flex-1 items-center justify-center overflow-hidden",
-            !isImage && accent.surface,
-            isImage && "bg-[#f1f3f4]"
+            !hasPicture && !isImage && accent.surface,
+            (isImage || showPdfThumb) && "bg-[#f1f3f4]"
           )}
         >
           {showImageThumb ? (
@@ -118,11 +136,18 @@ function AttachmentPreviewCard({
                 onError={() => setImgFailed(true)}
               />
             </>
+          ) : showPdfThumb ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={pdfThumb ?? undefined}
+              alt=""
+              className="h-full w-full bg-white object-cover object-top"
+            />
           ) : (
             <NonImageThumbnail kind={kind} filename={attachment.filename} />
           )}
 
-          {accent.grid && (
+          {accent.grid && !hasPicture && (
             <div
               className="pointer-events-none absolute inset-0 opacity-40"
               style={{
@@ -136,14 +161,12 @@ function AttachmentPreviewCard({
           <CornerFold color={accent.fold} />
         </div>
 
-        {!isImage && (
-          <div className="relative z-[1] flex h-[32px] shrink-0 items-center gap-1.5 border-t border-[#e8eaed] bg-white px-2">
-            <KindIcon kind={kind} className="h-4 w-4 shrink-0" />
-            <span className="min-w-0 flex-1 truncate text-[11px] text-[#202124]">
-              {attachment.filename}
-            </span>
-          </div>
-        )}
+        <div className="relative z-[1] flex h-[38px] shrink-0 items-center gap-2 border-t border-[#e8eaed] bg-white px-2.5">
+          <KindIcon kind={kind} className="h-5 w-5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[#3c4043]">
+            {attachment.filename}
+          </span>
+        </div>
       </button>
 
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-black/0 opacity-0 transition group-hover:pointer-events-auto group-hover:bg-black/35 group-hover:opacity-100">

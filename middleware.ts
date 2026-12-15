@@ -34,8 +34,8 @@ import {
   loadModuleConfig,
 } from "@/lib/module-config-store";
 
-/** Public legal pages — no session refresh, no feature-access checks. */
-const PUBLIC_PATHS = new Set(["/privacy", "/account-deletion", "/terms"]);
+/** Public legal and support pages — no session refresh, no feature-access checks. */
+const PUBLIC_PATHS = new Set(["/privacy", "/account-deletion", "/terms", "/support"]);
 
 /**
  * Deny a blocked request: JSON 403 for data routes, redirect to the caller's

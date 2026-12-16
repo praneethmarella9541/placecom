@@ -4,12 +4,16 @@ import { cookies } from "next/headers";
 import { createServiceSupabase } from "@/lib/supabase-service";
 import {
   ADMIN_USES_GOOGLE_MESSAGE,
+  GOOGLE_ACCOUNT_USES_GOOGLE_MESSAGE,
+  isGoogleSignInAccount,
   MUST_SET_PASSWORD_KEY,
   SET_PASSWORD_PATH,
 } from "@/lib/password-setup";
 import { encryptToken } from "@/lib/token-crypto";
 import { safeNextPath } from "@/lib/safe-redirect";
 import { sessionCookieOptions } from "@/lib/auth-cookies";
+import { BYOM_CONNECT_COOKIE, attachIndividualMailbox } from "@/lib/byom-onboarding";
+import { acceptPendingInvite } from "@/lib/team-invites";
 
 const MSG_MAX = 450;
 
@@ -95,8 +99,14 @@ export async function GET(request: Request) {
   }
 
   const session = sessionData?.session;
-  const provider = session?.user?.app_metadata?.provider;
-  if (provider === "google" && session) {
+  // NOT session.user.app_metadata.provider: that's the account's ORIGINAL identity (e.g. "email",
+  // from an invited staff member's first sign-in), which never changes once set — so it stays
+  // wrong forever for exactly the case BYOM's "Connect with Google" exists for: an existing
+  // password/invite account linking Google as a SECOND identity. provider_token/provider_refresh_token
+  // only appear on a session that itself just came from an OAuth exchange (Google is the only OAuth
+  // provider this app uses), so they correctly answer "was THIS sign-in via Google" instead.
+  const signedInViaGoogleJustNow = !!session && !!(session.provider_token || session.provider_refresh_token);
+  if (signedInViaGoogleJustNow && session) {
     try {
       const refreshToken = session.provider_refresh_token;
       const accessToken = session.provider_token;
@@ -123,12 +133,42 @@ export async function GET(request: Request) {
     } catch {
       console.error("[auth/callback/exchange] Failed to persist Google mailbox credentials");
     }
+
+    // An invite waiting for this address (Team → Invite team): signing in with Google proves the
+    // address is theirs, so they join the inviting admin's team now. Independent of BYOM.
+    let joinedByInvite = false;
+    try {
+      joinedByInvite = await acceptPendingInvite(createServiceSupabase(), { userId: session.user.id, email: session.user.email ?? null });
+    } catch (e) {
+      console.error("[auth/callback/exchange] accepting invite failed", e);
+    }
+
+    // Bring Your Own Mailbox: join an org by email domain, or connect/reconnect
+    // this Google account as the user's own mailbox. Someone who just accepted an
+    // invite gets theirs connected now, beside the common mailbox the invite grants.
+    // A no-op with the module off.
+    try {
+      // A connect request names the member who made it. If Google signed in someone else (a
+      // Google account with a different email than the login, which Supabase treats as a new
+      // user), do nothing rather than auto-join that second account by domain.
+      const connectFor = cookieStore.get(BYOM_CONNECT_COOKIE)?.value ?? null;
+      if (connectFor) cookieStore.delete(BYOM_CONNECT_COOKIE);
+      if (!connectFor || connectFor === session.user.id) {
+        await attachIndividualMailbox(createServiceSupabase(), {
+          userId: session.user.id,
+          email: session.user.email ?? null,
+          connectRequested: joinedByInvite || connectFor === session.user.id,
+        });
+      }
+    } catch (e) {
+      console.error("[auth/callback/exchange] BYOM onboarding failed", e);
+    }
   }
 
   // The only email link the login page sends is "Forgot password?" — for team
   // members. Coming out of this exchange, an emailed-link session has to choose a
   // new password before it can use anything else (flagged here, enforced in
-  // middleware.ts); an admin can't sign in this way at all. If the account can't
+  // middleware.ts); an admin, or an account created with Google, can't sign in this way at all. If the account can't
   // be checked or flagged, fail closed rather than let the session into the app.
   if (session && signedInViaEmailLink(session)) {
     const refuse = async (message: string) => {
@@ -143,6 +183,7 @@ export async function GET(request: Request) {
         .eq("id", session.user.id)
         .maybeSingle();
       if (profile?.role === "admin") return await refuse(ADMIN_USES_GOOGLE_MESSAGE);
+      if (isGoogleSignInAccount(session.user)) return await refuse(GOOGLE_ACCOUNT_USES_GOOGLE_MESSAGE);
 
       const { error: flagErr } = await svc.auth.admin.updateUserById(session.user.id, {
         app_metadata: { [MUST_SET_PASSWORD_KEY]: true },

@@ -98,7 +98,31 @@ function mentionedAddresses(text: string): string[] {
   return Array.from(new Set(found)).filter((a) => !isBounceSender(a));
 }
 
-function sentStore(svc: SupabaseClient, ownerId: string, orgOwnerId: string): SentStore {
+/**
+ * `ownMailboxId`: the BYOM mailbox when this account is a member's own; null for the common
+ * one; undefined when the account isn't in `mailboxes`. A failure notice is only about mail
+ * sent from the account it landed in, so it must not be matched to a colleague's email to the
+ * same address from another mailbox.
+ */
+function sentStore(
+  svc: SupabaseClient,
+  ownerId: string,
+  orgOwnerId: string,
+  ownMailboxId: string | null | undefined
+): SentStore {
+  const trackedColumns = "id, to_address, cc_address, bcc_address, bounced_recipients, sent_at";
+  // `mailbox_id` is only named when there is a mailbox to compare it with.
+  const trackedHere = () => {
+    const rows = svc.from("email_tracking").select(trackedColumns);
+    if (ownMailboxId === undefined) return rows;
+    return ownMailboxId ? rows.eq("mailbox_id", ownMailboxId) : rows.is("mailbox_id", null);
+  };
+  const sequenceHere = () => {
+    const sends = svc.from("sequence_sends");
+    if (ownMailboxId === undefined) return sends.select("to_email");
+    const rows = sends.select("to_email, sequences!inner(mailbox_id)");
+    return ownMailboxId ? rows.eq("sequences.mailbox_id", ownMailboxId) : rows.is("sequences.mailbox_id", null);
+  };
   let team: Promise<string[]> | null = null;
 
   return {
@@ -175,9 +199,7 @@ function sentStore(svc: SupabaseClient, ownerId: string, orgOwnerId: string): Se
       team ??= mailboxTeamUserIds(svc, orgOwnerId);
 
       const [tracked, sequence] = await Promise.all([
-        svc
-          .from("email_tracking")
-          .select("id, to_address, cc_address, bcc_address, bounced_recipients, sent_at")
+        trackedHere()
           .in("user_id", await team)
           .gte("sent_at", since)
           .lte("sent_at", receivedAt)
@@ -185,9 +207,7 @@ function sentStore(svc: SupabaseClient, ownerId: string, orgOwnerId: string): Se
           .or(safe.flatMap((a) => [`to_address.ilike.*${a}*`, `cc_address.ilike.*${a}*`, `bcc_address.ilike.*${a}*`]).join(","))
           .order("sent_at", { ascending: false })
           .limit(200),
-        svc
-          .from("sequence_sends")
-          .select("to_email")
+        sequenceHere()
           .eq("mailbox_owner_id", orgOwnerId)
           .eq("status", "sent")
           .gte("created_at", since)
@@ -276,6 +296,12 @@ export async function runGmailSentSync(budgetMs: number): Promise<GmailSentSyncS
       (profiles ?? []).map((p) => [p.id as string, p.role === "admin" ? (p.id as string) : ((p.mailbox_owner_id as string | null) ?? (p.id as string))])
     );
 
+    // BYOM. Without the table (0084 not applied) nothing is listed and no filter is added.
+    const { data: mailboxRows } = await svc.from("mailboxes").select("id, owner_user_id, mailbox_type");
+    const mailboxOf = new Map(
+      (mailboxRows ?? []).map((m) => [m.owner_user_id as string, m.mailbox_type === "individual" ? (m.id as string) : null])
+    );
+
     for (const { owner_user_id: ownerId, gmail_address } of creds) {
       if (!hasTime()) {
         summary.unfinished += 1;
@@ -304,7 +330,7 @@ export async function runGmailSentSync(budgetMs: number): Promise<GmailSentSyncS
         };
         const done = await syncMailboxSent({
           reader: gmailReader(token.accessToken, ownerId),
-          store: sentStore(svc, ownerId, orgOf.get(ownerId) ?? ownerId),
+          store: sentStore(svc, ownerId, orgOf.get(ownerId) ?? ownerId, mailboxOf.get(ownerId)),
           state,
           nowMs: Date.now(),
           hasTime,

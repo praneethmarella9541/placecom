@@ -1,6 +1,7 @@
 import { dbErrorMessage } from "@/lib/api-error";
 import { NextResponse } from "next/server";
 import { checkPasswordPolicy } from "@/lib/password-policy";
+import { isGoogleSignInAccount } from "@/lib/password-setup";
 import { createServiceSupabase } from "@/lib/supabase-service";
 import { assertAdminUserId } from "@/lib/admin-auth";
 import { normalizeRestrictedFeatures } from "@/lib/feature-access";
@@ -10,6 +11,8 @@ import { isValidEmail } from "@/lib/broadcast-recipients";
 import { getExotelVirtualNumbers } from "@/lib/exotel-numbers";
 import { listGloballyAssignedExotelNumbers } from "@/lib/admin-exotel-numbers";
 import { isValidE164, normalizePhone, phoneMatches } from "@/lib/phone";
+import { commonMailboxId, isByomEnabled } from "@/lib/mailbox-context";
+import { isMailboxAccessLevel, type MailboxAccessLevel } from "@/lib/mailbox-context-shared";
 
 export const runtime = "nodejs";
 const MIN_PASSWORD_LEN = 8;
@@ -107,10 +110,12 @@ export async function GET(request: Request) {
   if (error) return NextResponse.json({ error: dbErrorMessage(error) }, { status: 500 });
 
   const emailById = new Map<string, string | null>();
+  const googleSignInIds = new Set<string>();
   try {
     const users = await svc.auth.admin.listUsers({ page: 1, perPage: 1000 });
     for (const u of users.data.users ?? []) {
       emailById.set(u.id, u.email ?? null);
+      if (isGoogleSignInAccount(u)) googleSignInIds.add(u.id);
     }
   } catch {
     // Non-fatal: still return members without email if auth admin listing is unavailable.
@@ -133,6 +138,10 @@ export async function GET(request: Request) {
     }
   }
 
+  // BYOM: who has their own mailbox, and what each member may do in the common one — so the
+  // admin can tell BYOM members apart in the list. Same default rule as resolveMailboxForUser.
+  const byom = await loadByomFacts(svc, auth.userId);
+
   const members = await Promise.all(
     (data ?? []).map(async (row) => {
       const id = row.id as string;
@@ -146,6 +155,7 @@ export async function GET(request: Request) {
       return {
         id,
         email: emailById.get(id) ?? null,
+        googleSignIn: googleSignInIds.has(id),
         role: row.role as string,
         displayUsername: (row.display_username as string | null) ?? null,
         jobTitle: (row.job_title as string | null) ?? null,
@@ -161,6 +171,7 @@ export async function GET(request: Request) {
         groupName: group?.name ?? null,
         openaiTokenLimit,
         tokensUsed,
+        ...(byom ? byomFieldsFor(byom, id) : {}),
       };
     })
   );
@@ -215,6 +226,20 @@ export async function PATCH(request: Request) {
     .maybeSingle();
   if (existsErr) return NextResponse.json({ error: dbErrorMessage(existsErr) }, { status: 500 });
   if (!existing) return NextResponse.json({ error: "Team member not found." }, { status: 404 });
+
+  // Checked before anything is written, so a refused request changes nothing.
+  if (nextPassword) {
+    const { data: target, error: targetErr } = await svc.auth.admin.getUserById(userId);
+    if (targetErr || !target?.user) {
+      return NextResponse.json({ error: "Couldn't check how this member signs in. Try again." }, { status: 500 });
+    }
+    if (isGoogleSignInAccount(target.user)) {
+      return NextResponse.json(
+        { error: "This member signs in with Google, so a password can't be set for them." },
+        { status: 400 },
+      );
+    }
+  }
 
   const role =
     body.role === "committee" || body.role === "staff"
@@ -424,4 +449,42 @@ export async function DELETE(request: Request) {
   }
 
   return NextResponse.json({ ok: true, userId: targetId });
+}
+
+type ByomFacts = {
+  own: Map<string, { address: string | null; status: string }>;
+  grants: Map<string, MailboxAccessLevel>;
+};
+
+/** Null when BYOM is off or not migrated: the member list then looks as it did before. */
+async function loadByomFacts(svc: ReturnType<typeof createServiceSupabase>, adminId: string): Promise<ByomFacts | null> {
+  if (!(await isByomEnabled(svc))) return null;
+  const [{ data: own, error }, commonId] = await Promise.all([
+    svc
+      .from("mailboxes")
+      .select("owner_user_id, gmail_address, status")
+      .eq("org_owner_id", adminId)
+      .eq("mailbox_type", "individual"),
+    commonMailboxId(svc, adminId),
+  ]);
+  if (error) return null;
+  const grants = new Map<string, MailboxAccessLevel>();
+  if (commonId) {
+    const { data } = await svc.from("user_mailbox_permissions").select("user_id, access_level").eq("mailbox_id", commonId);
+    for (const g of data ?? []) {
+      if (isMailboxAccessLevel(g.access_level)) grants.set(g.user_id as string, g.access_level);
+    }
+  }
+  return {
+    own: new Map(
+      (own ?? []).map((m) => [m.owner_user_id as string, { address: (m.gmail_address as string | null) ?? null, status: m.status as string }])
+    ),
+    grants,
+  };
+}
+
+function byomFieldsFor(facts: ByomFacts, userId: string) {
+  const ownMailbox = facts.own.get(userId) ?? null;
+  const commonAccess: MailboxAccessLevel = facts.grants.get(userId) ?? (ownMailbox ? "none" : "full");
+  return { ownMailbox, commonAccess, commonAccessExplicit: facts.grants.has(userId) };
 }

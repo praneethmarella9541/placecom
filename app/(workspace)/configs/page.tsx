@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, Loader2, Search } from "lucide-react";
 import { AdminToast, toastVariantForMessage, type AdminToastState } from "@/components/AdminToast";
 import { FEATURE_LABELS, type FeatureKey } from "@/lib/feature-access";
 import {
@@ -81,6 +81,7 @@ export default function ConfigsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [toast, setToast] = useState<AdminToastState>(null);
+  const [search, setSearch] = useState("");
 
   const showToast = useCallback((message: string, variant?: "info" | "success" | "error") => {
     setToast({ message, variant: variant ?? toastVariantForMessage(message) });
@@ -194,6 +195,20 @@ export default function ConfigsPage() {
     [draft],
   );
 
+  // Search matches a module's name or blurb; matching a group's own name keeps the whole group.
+  const needle = search.trim().toLowerCase();
+  const visibleGroups = useMemo(() => {
+    if (!needle) return MODULE_GROUPS.map((group) => ({ group, modules: group.modules }));
+    return MODULE_GROUPS.map((group) => {
+      const groupHit = `${group.label} ${group.description}`.toLowerCase().includes(needle);
+      const modules = groupHit
+        ? group.modules
+        : group.modules.filter((m) => `${FEATURE_LABELS[m]} ${MODULE_DESCRIPTIONS[m]}`.toLowerCase().includes(needle));
+      return { group, modules };
+    }).filter((g) => g.modules.length > 0);
+  }, [needle]);
+  const showDeleting = !needle || "deleting delete allow delete mail drive docs sheets forms trash".includes(needle);
+
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div>
@@ -224,8 +239,30 @@ export default function ConfigsPage() {
         </div>
       ) : (
         <>
+          <div className="relative max-w-sm">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-copper)]"
+              strokeWidth={2}
+            />
+            <input
+              type="search"
+              data-testid="configs-search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={titleCase("Search modules")}
+              aria-label="Search modules"
+              className="h-10 w-full rounded-xl pl-9 pr-4 text-[13px] outline-none search-field"
+              autoComplete="off"
+            />
+          </div>
+
           <div className="space-y-4">
-            {MODULE_GROUPS.map((group) => {
+            {visibleGroups.length === 0 && !showDeleting ? (
+              <p className="rounded-2xl border border-dashed border-[var(--color-border)] px-4 py-10 text-center text-[13px] text-[var(--color-text-muted)]">
+                {titleCase("No modules match your search.")}
+              </p>
+            ) : null}
+            {visibleGroups.map(({ group, modules }) => {
               const groupOn = isGroupEnabled(draft, group.key);
               return (
                 <div key={group.key} className="surface-card overflow-hidden">
@@ -246,7 +283,7 @@ export default function ConfigsPage() {
                   </div>
 
                   <div className={cn("divide-y divide-[var(--color-border)]", !groupOn && "opacity-50")}>
-                    {group.modules.map((feature) => {
+                    {modules.map((feature) => {
                       const moduleOn = !draft.disabledModules.includes(feature);
                       return (
                         <div
@@ -284,6 +321,7 @@ export default function ConfigsPage() {
             })}
           </div>
 
+          {showDeleting && (
           <div className="surface-card flex items-start justify-between gap-4 p-5">
             <div className="min-w-0">
               <h2 className="font-display text-[15px] font-bold text-[var(--color-text)]">
@@ -308,6 +346,7 @@ export default function ConfigsPage() {
               />
             </div>
           </div>
+          )}
 
           <div className="surface-card p-5 text-[12px] text-[var(--color-text-muted)]">
             <p>

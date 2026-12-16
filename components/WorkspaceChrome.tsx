@@ -13,6 +13,7 @@ import { PlacecomLogo } from "@/components/PlacecomLogo";
 import { useMeMailbox } from "@/lib/use-me-mailbox";
 import { hiddenFeatureSet } from "@/lib/module-visibility";
 import { ContactPhotoProvider } from "@/components/ContactPhotoProvider";
+import { AccountSwitcher } from "@/components/AccountSwitcher";
 import { WorkspaceSidebar, workspaceNavGroups } from "@/components/WorkspaceSidebar";
 import { titleCase } from "@/lib/title-case";
 import { IconX } from "@/components/Icons";
@@ -65,6 +66,9 @@ function ContentTopbar({
       {/* Spans the free width, right-aligned: a page's controls sit at the right
           as before, and Mail can still lay a wide Gmail-style search bar across it. */}
       <div ref={actionsNode} className="flex min-w-0 flex-1 items-center justify-end gap-2.5" />
+      <div className="shrink-0">
+        <AccountSwitcher />
+      </div>
     </div>
   );
 }
@@ -223,6 +227,7 @@ export function WorkspaceChrome({ children }: { children: React.ReactNode }) {
         <Link href="/inbox" prefetch className="flex-1">
           <PlacecomLogo />
         </Link>
+        <AccountSwitcher compact />
       </header>
 
       {mobileOpen && (

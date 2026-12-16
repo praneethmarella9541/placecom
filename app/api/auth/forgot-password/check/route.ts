@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { createServiceSupabase } from "@/lib/supabase-service";
-import { ADMIN_USES_GOOGLE_MESSAGE } from "@/lib/password-setup";
+import {
+  ADMIN_USES_GOOGLE_MESSAGE,
+  GOOGLE_ACCOUNT_USES_GOOGLE_MESSAGE,
+  isGoogleSignInAccount,
+} from "@/lib/password-setup";
 import { NOT_IN_TEAM_MESSAGE } from "@/lib/team-membership";
 
 export const runtime = "nodejs";
@@ -26,7 +30,7 @@ async function findUserIdByEmail(email: string): Promise<string | null> {
 /**
  * POST /api/auth/forgot-password/check — whether "Forgot password?" may send a
  * link to this email. The link is for team members who sign in with a password:
- * admins sign in with Google and get no link, and an address no admin has added
+ * admins and accounts created with Google get no link, and an address no admin has added
  * to a team gets none either. The login page asks this before it requests the
  * link; /auth/callback/exchange independently refuses to sign an admin in through
  * one, so a link requested some other way still can't be used by an admin.
@@ -52,6 +56,11 @@ export async function POST(request: Request) {
     }
     if (!profile?.mailbox_owner_id) {
       return NextResponse.json({ ok: false, reason: "not_in_team", error: NOT_IN_TEAM_MESSAGE }, { status: 403 });
+    }
+    const { data: account, error: accountErr } = await createServiceSupabase().auth.admin.getUserById(userId);
+    if (accountErr) throw accountErr;
+    if (isGoogleSignInAccount(account.user)) {
+      return NextResponse.json({ ok: false, reason: "google", error: GOOGLE_ACCOUNT_USES_GOOGLE_MESSAGE }, { status: 403 });
     }
     return NextResponse.json({ ok: true });
   } catch (e) {

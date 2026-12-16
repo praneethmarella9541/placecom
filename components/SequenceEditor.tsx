@@ -1,9 +1,10 @@
 "use client";
 
+import { ScheduledDetailSkeleton } from "@/components/ScheduledDetailSkeleton";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { CalendarClock, Check, ChevronLeft, Loader2, Mail, Save, Settings2, Trash2, Users } from "lucide-react";
+import { Check, ChevronLeft, Loader2, Mail, Save, Settings2, Trash2, Users } from "lucide-react";
 import { SequenceStatusPill } from "@/components/SequenceStatusPill";
 import { sendsAsDriveLink } from "@/lib/gmail-draft-limits";
 import { uploadToSignedUrl } from "@/lib/upload-to-signed-url";
@@ -114,7 +115,7 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
         steps?: SequenceStep[];
         counts?: EnrollmentCounts;
       };
-      if (!res.ok) throw new Error(data.error || "Failed to load sequence");
+      if (!res.ok) throw new Error(data.error || "Failed to load scheduled send");
       if (data.sequence) setSequence(data.sequence);
       const incoming: SequenceStepInput[] = (data.steps ?? []).map((s) => ({
         id: s.id,
@@ -135,7 +136,7 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
       );
       setCounts(data.counts ?? emptyEnrollmentCounts());
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load sequence");
+      setError(e instanceof Error ? e.message : "Failed to load scheduled send");
     } finally {
       setLoading(false);
     }
@@ -425,15 +426,15 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
         sequence?: Sequence;
         scheduled?: number;
       };
-      if (!res.ok) throw new Error(data.error || "Could not update sequence");
+      if (!res.ok) throw new Error(data.error || "Could not update scheduled send");
       if (data.sequence) setSequence(data.sequence);
       setNotice(
         action === "publish"
-          ? `Sequence enabled.${data.scheduled ? ` ${data.scheduled} recipient(s) scheduled.` : ""}`
-          : "Sequence disabled. No further emails go out.",
+          ? `Scheduled send enabled.${data.scheduled ? ` ${data.scheduled} recipient(s) scheduled.` : ""}`
+          : "Scheduled send disabled. No further emails go out.",
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not update sequence");
+      setError(e instanceof Error ? e.message : "Could not update scheduled send");
     } finally {
       setPublishing(false);
     }
@@ -448,7 +449,7 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
   // The icon alone can't say which of the two this is, so the tooltip carries
   // the distinction the old menu item's text used to.
   const deleteLabel = titleCase(
-    deleting ? "Deleting…" : willHardDelete ? "Delete sequence" : "Archive sequence",
+    deleting ? "Deleting…" : willHardDelete ? "Delete scheduled send" : "Archive scheduled send",
   );
 
   async function handleDelete() {
@@ -460,10 +461,10 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
         method: "DELETE",
       });
       const data = (await res.json()) as { error?: string; deleted?: boolean };
-      if (!res.ok) throw new Error(data.error || "Could not delete sequence");
-      router.push("/sequences");
+      if (!res.ok) throw new Error(data.error || "Could not delete scheduled send");
+      router.push("/scheduled");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not delete sequence");
+      setError(e instanceof Error ? e.message : "Could not delete scheduled send");
       setDeleting(false);
       // Close the dialog so the error banner behind it is readable.
       setConfirmingDelete(false);
@@ -696,25 +697,21 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
   }
 
   if (loading) {
-    return (
-      <div className="py-12 text-center text-[13px] text-[var(--color-text-faint)]">
-        {titleCase("Loading sequence…")}
-      </div>
-    );
+    return <ScheduledDetailSkeleton />;
   }
 
   if (!sequence) {
     return (
       <div className="mx-auto max-w-5xl space-y-4">
         <Link
-          href="/sequences"
+          href="/scheduled"
           className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--color-copper)]"
         >
           <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
           {titleCase("Scheduled")}
         </Link>
         <p className="text-[13px] text-[var(--color-danger)]">
-          {error || titleCase("Sequence not found.")}
+          {error || titleCase("Scheduled send not found.")}
         </p>
       </div>
     );
@@ -728,7 +725,7 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
   return (
     <div className="mx-auto max-w-5xl space-y-5">
       <Link
-        href="/sequences"
+        href="/scheduled"
         className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--color-text-muted)] hover:text-[var(--color-copper)]"
       >
         <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
@@ -755,15 +752,6 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
               the pill is kept only for the two states it can't express. */}
           {sequence.status === "draft" || sequence.status === "archived" ? (
             <SequenceStatusPill status={sequence.status} />
-          ) : null}
-          {sequence.origin === "scheduled" ? (
-            <span
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--color-surface-2)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--color-text-muted)]"
-              title="Created from Compose with the Scheduling toggle"
-            >
-              <CalendarClock className="h-3.5 w-3.5" strokeWidth={2} />
-              Scheduled send
-            </span>
           ) : null}
         </div>
         <div className="flex items-center gap-2">
@@ -814,8 +802,8 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
               type="button"
               role="switch"
               aria-checked={isActive}
-              aria-label={titleCase("Sequence enabled")}
-              title={titleCase(isActive ? "Disable sequence" : "Enable sequence")}
+              aria-label={titleCase("Scheduled send enabled")}
+              title={titleCase(isActive ? "Disable scheduled send" : "Enable scheduled send")}
               onClick={() => void togglePublish(isActive ? "pause" : "publish")}
               disabled={publishing}
               className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-60 ${
@@ -946,14 +934,14 @@ export function SequenceEditor({ sequenceId }: { sequenceId: string }) {
         <ConfirmDialog
           tone="danger"
           busy={deleting}
-          title={willHardDelete ? "Delete this sequence?" : "Archive this sequence?"}
+          title={willHardDelete ? "Delete this scheduled send?" : "Archive this scheduled send?"}
           body={
             willHardDelete
               ? `"${sequence.name}" and its steps will be removed. This can't be undone.`
               : `"${sequence.name}" will be kept for history, but no further emails go out. It won't be deleted outright.`
           }
           confirmLabel={
-            deleting ? "Working…" : willHardDelete ? "Delete sequence" : "Archive sequence"
+            deleting ? "Working…" : willHardDelete ? "Delete scheduled send" : "Archive scheduled send"
           }
           cancelLabel="Keep it"
           onConfirm={() => void handleDelete()}

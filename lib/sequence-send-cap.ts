@@ -24,6 +24,22 @@ const DAY_MS = 24 * 3_600_000;
 /** Ids per request, to keep the query string a safe length. */
 const ID_CHUNK = 100;
 
+/**
+ * One Gmail account mail leaves from. Gmail's limit is per account, so an individual mailbox
+ * (BYOM) and the org's common one are counted and held separately.
+ */
+export type SendingMailbox = {
+  /** The org: the admin's user id. */
+  orgId: string;
+  /** The individual mailbox's id; null = the org's common mailbox (as in `sequences.mailbox_id`). */
+  mailboxId: string | null;
+};
+
+/** Arguments for `.filter()`: rows of this mailbox only. A null mailbox_id always means the common one. */
+function inMailbox(mailboxId: string | null, column = "mailbox_id"): [string, string, string | null] {
+  return [column, mailboxId ? "eq" : "is", mailboxId];
+}
+
 export function scheduledSendCap(): number {
   const n = Number(process.env.GMAIL_SCHEDULED_SEND_CAP?.trim() || NaN);
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_SCHEDULED_SEND_CAP;
@@ -38,31 +54,35 @@ export function scheduledSendCap(): number {
  */
 export async function sentInLast24h(
   svc: SupabaseClient,
-  mailboxOwnerId: string,
+  mailbox: SendingMailbox,
   now: Date = new Date(),
 ): Promise<number> {
   const since = new Date(now.getTime() - DAY_MS).toISOString();
+
+  const { orgId, mailboxId } = mailbox;
 
   const { data: members, error: membersError } = await svc
     .from("profiles")
     .select("id")
     // An admin sends from their own mailbox even if they are also linked to another.
-    .or(`id.eq.${mailboxOwnerId},and(mailbox_owner_id.eq.${mailboxOwnerId},role.neq.admin)`);
+    .or(`id.eq.${orgId},and(mailbox_owner_id.eq.${orgId},role.neq.admin)`);
   if (membersError) throw new Error(`Send count failed (members): ${membersError.message}`);
-  const memberIds = new Set<string>([mailboxOwnerId, ...(members ?? []).map((m) => m.id as string)]);
+  const memberIds = new Set<string>([orgId, ...(members ?? []).map((m) => m.id as string)]);
 
   const [tracked, untracked] = await Promise.all([
     svc
       .from("email_tracking")
       .select("id", { count: "exact", head: true })
+      .filter(...inMailbox(mailboxId))
       .in("user_id", Array.from(memberIds))
       .gte("sent_at", since)
       // The row is written before the send; "__pending__" means Gmail never confirmed it.
       .neq("gmail_message_id", "__pending__"),
     svc
       .from("sequence_sends")
-      .select("id", { count: "exact", head: true })
-      .eq("mailbox_owner_id", mailboxOwnerId)
+      .select("id, sequences!inner(mailbox_id)", { count: "exact", head: true })
+      .filter(...inMailbox(mailboxId, "sequences.mailbox_id"))
+      .eq("mailbox_owner_id", orgId)
       .eq("status", "sent")
       .is("tracking_id", null)
       .gte("created_at", since),
@@ -74,9 +94,9 @@ export async function sentInLast24h(
 }
 
 /** How many more scheduled mails the mailbox may send right now. */
-export async function scheduledSendRoom(svc: SupabaseClient, mailboxOwnerId: string): Promise<number> {
+export async function scheduledSendRoom(svc: SupabaseClient, mailbox: SendingMailbox): Promise<number> {
   try {
-    return Math.max(0, scheduledSendCap() - (await sentInLast24h(svc, mailboxOwnerId)));
+    return Math.max(0, scheduledSendCap() - (await sentInLast24h(svc, mailbox)));
   } catch (e) {
     // A failed count must not stall the scheduler: Gmail's own refusal is still handled.
     console.warn("[sequence-send-cap]", e instanceof Error ? e.message : e);
@@ -91,7 +111,7 @@ export async function scheduledSendRoom(svc: SupabaseClient, mailboxOwnerId: str
  */
 export async function holdForSendLimit(
   svc: SupabaseClient,
-  options: { mailboxOwnerId: string; claimedIds: string[]; until: Date },
+  options: { mailbox: SendingMailbox; claimedIds: string[]; until: Date },
 ): Promise<void> {
   const now = new Date();
   const nowIso = now.toISOString();
@@ -116,7 +136,8 @@ export async function holdForSendLimit(
   const { data: flows, error: flowsError } = await svc
     .from("sequences")
     .select("id")
-    .eq("mailbox_owner_id", options.mailboxOwnerId)
+    .filter(...inMailbox(options.mailbox.mailboxId))
+    .eq("mailbox_owner_id", options.mailbox.orgId)
     .eq("status", "active");
   if (flowsError) {
     console.warn("[sequence-send-cap] hold failed:", flowsError.message);

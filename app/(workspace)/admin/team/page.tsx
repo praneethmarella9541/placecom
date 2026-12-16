@@ -5,10 +5,15 @@ import Link from "next/link";
 import { createPortal } from "react-dom";
 import { clearAnalyticsPrefetch, prefetchAnalytics } from "@/lib/analytics-prefetch";
 import { rangeEndingToday } from "@/components/DateRangePicker";
-import { BarChart3, Plus } from "lucide-react";
+import { BarChart3, Inbox } from "lucide-react";
+import { MAILBOX_ACCESS_LABELS } from "@/lib/mailbox-context-shared";
 import { PasswordInput } from "@/components/PasswordInput";
 import { GmailAvatar } from "@/components/GmailAvatar";
 import { AdminGroupsPanel, type TeamGroup } from "@/components/AdminGroupsPanel";
+import { AdminInviteTeamPanel } from "@/components/AdminInviteTeamPanel";
+import { AccessGroupHelp } from "@/components/AccessGroupHelp";
+import { MailboxAccessSelect, type MailboxAccessChoice } from "@/components/MailboxAccessSelect";
+import { hiddenFeatureSet } from "@/lib/module-visibility";
 import { AdminToast, toastVariantForMessage, type AdminToastState } from "@/components/AdminToast";
 import {
   getAdminTeamPrefetchCache,
@@ -26,6 +31,8 @@ type TeamMember = AdminTeamMember & { newPassword?: string };
 /** Pill keys besides a group's own id. */
 const ALL_PILL = "all";
 const NO_GROUP_PILL = "none";
+/** BYOM: members who connected their own mailbox. Not a group — a filter across groups. */
+const OWN_MAILBOX_PILL = "own-mailbox";
 
 function groupIdsOf(members: AdminTeamMember[]): Record<string, string | null> {
   return Object.fromEntries(members.map((m) => [m.id, m.groupId]));
@@ -45,16 +52,13 @@ function initialFromCache() {
 export default function AdminTeamPage() {
   const boot = initialFromCache();
   const { me } = useMeMailbox();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [newDisplayUsername, setNewDisplayUsername] = useState("");
-  const [newJobTitle, setNewJobTitle] = useState("");
-  const [newGroupId, setNewGroupId] = useState("");
+  // The edit form's pick for the open member; null until they change it.
+  const [accessDraft, setAccessDraft] = useState<MailboxAccessChoice | null>(null);
   const [groups, setGroups] = useState<TeamGroup[]>(boot.groups);
   const [toast, setToast] = useState<AdminToastState>(null);
-  const [busy, setBusy] = useState(false);
-  const [addOpen, setAddOpen] = useState(false);
-  const [tab, setTab] = useState<"members" | "groups">("members");
+  const [tab, setTab] = useState<"members" | "groups" | "invite">("members");
+  // BYOM's tab exists only while the module is on in /configs.
+  const showMailboxAccess = Boolean(me) && !hiddenFeatureSet(me).has("byom");
   const [activePill, setActivePill] = useState(ALL_PILL);
   const [editingId, setEditingId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -70,8 +74,6 @@ export default function AdminTeamPage() {
   const [deletingMemberId, setDeletingMemberId] = useState<string | null>(null);
   const [configuredExotelNumbers, setConfiguredExotelNumbers] = useState<string[]>(boot.configuredExotelNumbers);
   const [assignedExotelNumbers, setAssignedExotelNumbers] = useState<string[]>(boot.assignedExotelNumbers);
-  const [newMobilePhone, setNewMobilePhone] = useState("");
-  const [newExotelNumber, setNewExotelNumber] = useState("");
 
   const showToast = useCallback((message: string, variant?: "info" | "success" | "error") => {
     setToast({ message, variant: variant ?? toastVariantForMessage(message) });
@@ -89,19 +91,27 @@ export default function AdminTeamPage() {
     const groupOf = (m: TeamMember) => (m.id in savedGroupIds ? savedGroupIds[m.id] : m.groupId);
     const knownGroupIds = new Set(groups.map((g) => g.id));
     const count = (pred: (g: string | null) => boolean) => members.filter((m) => pred(groupOf(m))).length;
+    const byGroup = (match: (g: string | null) => boolean) => (m: TeamMember) => match(groupOf(m));
+    const hasOwnMailbox = (m: TeamMember) => Boolean(m.ownMailbox);
     const list = [
-      { key: ALL_PILL, label: "All", count: members.length, match: () => true },
+      { key: ALL_PILL, label: "All", count: members.length, match: (_m: TeamMember) => true },
+      {
+        key: OWN_MAILBOX_PILL,
+        label: "Own mailbox",
+        count: members.filter(hasOwnMailbox).length,
+        match: hasOwnMailbox,
+      },
       ...groups
-        .map((g) => ({ key: g.id, label: g.name, count: count((id) => id === g.id), match: (id: string | null) => id === g.id }))
+        .map((g) => ({ key: g.id, label: g.name, count: count((id) => id === g.id), match: byGroup((id) => id === g.id) }))
         .filter((p) => p.count > 0),
       {
         key: NO_GROUP_PILL,
         label: "Full access",
         count: count((id) => !id || !knownGroupIds.has(id)),
-        match: (id: string | null) => !id || !knownGroupIds.has(id),
+        match: byGroup((id) => !id || !knownGroupIds.has(id)),
       },
     ].filter((p) => p.key === ALL_PILL || p.count > 0);
-    return list.map((p) => ({ ...p, members: members.filter((m) => p.match(groupOf(m))) }));
+    return list.map((p) => ({ ...p, members: members.filter((m) => p.match(m)) }));
   }, [members, groups, savedGroupIds]);
 
   // The pill someone was on can vanish (its last member moved or was removed).
@@ -128,6 +138,7 @@ export default function AdminTeamPage() {
   /** Closing without saving drops the in-place edits by restoring the last saved snapshot. */
   function closeEdit() {
     setEditingId(null);
+    setAccessDraft(null);
     const cached = getAdminTeamPrefetchCache();
     if (cached) applySnapshot(cached);
     else void revalidate({ silent: true });
@@ -207,49 +218,17 @@ export default function AdminTeamPage() {
     void revalidate({ silent: Boolean(cached) });
   }, [applySnapshot, revalidate]);
 
-  async function createStaff() {
-    setBusy(true);
+  /** Sets (or, with "default", clears) one member's access to the common mailbox. */
+  async function putMailboxAccess(userId: string, choice: MailboxAccessChoice): Promise<boolean> {
     try {
-      const res = await fetch("/api/admin/staff-users", {
-        method: "POST",
+      const res = await fetch("/api/admin/mailbox-access", {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: email.trim().toLowerCase(),
-          password,
-          groupId: newGroupId || null,
-          displayUsername: newDisplayUsername.trim() || undefined,
-          jobTitle: newJobTitle.trim() || null,
-          mobilePhone: newMobilePhone.trim() || null,
-          exotelVirtualNumber: newExotelNumber.trim() || null,
-        }),
+        body: JSON.stringify({ userId, access: choice === "default" ? null : choice }),
       });
-      const j = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        ok?: boolean;
-        email?: string;
-      };
-      if (!res.ok) {
-        showToast(j.error || "Request failed", "error");
-        return;
-      }
-      showToast(
-        `Account created for ${j.email ?? email.trim()}. They can sign in on the home page with this email and password.`,
-        "success",
-      );
-      setEmail("");
-      setPassword("");
-      setNewDisplayUsername("");
-      setNewJobTitle("");
-      setNewGroupId("");
-      setNewMobilePhone("");
-      setNewExotelNumber("");
-      setAddOpen(false);
-      clearAnalyticsPrefetch();
-      void revalidate({ silent: true });
+      return res.ok;
     } catch {
-      showToast("Network error", "error");
-    } finally {
-      setBusy(false);
+      return false;
     }
   }
 
@@ -277,8 +256,15 @@ export default function AdminTeamPage() {
         showToast(j.error || "Failed to update member permissions.", "error");
         return;
       }
-      showToast("Member updated.", "success");
+      let accessSaved = true;
+      const before: MailboxAccessChoice = member.commonAccessExplicit ? (member.commonAccess ?? "default") : "default";
+      if (showMailboxAccess && accessDraft !== null && accessDraft !== before) {
+        accessSaved = await putMailboxAccess(member.id, accessDraft);
+      }
+      if (accessSaved) showToast("Member updated.", "success");
+      else showToast("Member updated, but the mailbox access could not be saved.", "error");
       setEditingId(null);
+      setAccessDraft(null);
       clearAnalyticsPrefetch();
       void revalidate({ silent: true });
     } catch {
@@ -329,7 +315,7 @@ export default function AdminTeamPage() {
             {titleCase("Team & shared mailbox")}
           </h1>
           <p className="mt-1 text-[13px] text-[var(--color-text-muted)]">
-            Add teammates and choose which parts of the workspace each access group can use.
+            Invite teammates and choose which parts of the workspace each access group can use.
           </p>
         </div>
         <Link
@@ -348,12 +334,13 @@ export default function AdminTeamPage() {
       <div
         role="tablist"
         aria-label="Team sections"
-        className="flex max-w-md gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-offset)] p-1"
+        className="flex max-w-xl gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-offset)] p-1"
       >
         {(
           [
             ["members", "Members", members.length],
             ["groups", "Access groups", groups.length],
+            ["invite", "Invite team", null],
           ] as const
         ).map(([key, label, count]) => (
           <button
@@ -370,27 +357,18 @@ export default function AdminTeamPage() {
             }`}
           >
             {titleCase(label)}
-            {!loadingMembers && <span className="ml-1.5 font-medium text-[var(--color-text-faint)]">({count})</span>}
+            {!loadingMembers && count !== null && (
+              <span className="ml-1.5 font-medium text-[var(--color-text-faint)]">({count})</span>
+            )}
           </button>
         ))}
       </div>
 
       {tab === "members" ? (
       <div className="card space-y-4 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-[13px] text-[var(--color-text-muted)]">
-            Everyone who can sign in to this workspace. Pick a member to edit their details or access group.
-          </p>
-          <button
-            type="button"
-            data-testid="team-add-staff-btn"
-            onClick={() => setAddOpen(true)}
-            className="btn-primary-copper inline-flex shrink-0 items-center gap-2 px-4"
-          >
-            <Plus className="h-4 w-4" />
-            {titleCase("Add staff member")}
-          </button>
-        </div>
+        <p className="text-[13px] text-[var(--color-text-muted)]">
+          Everyone who can sign in to this workspace. Pick a member to edit their details or access group.
+        </p>
         {loadingMembers ? (
           <p className="text-sm text-zinc-500 dark:text-zinc-400">{titleCase("Loading team members...")}</p>
         ) : members.length === 0 ? (
@@ -445,6 +423,23 @@ export default function AdminTeamPage() {
                       <p className="truncate text-xs text-[var(--color-text-muted)]">{member.email || "no-email"}</p>
                     </div>
                   </div>
+                  {member.ownMailbox && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span
+                        title={member.ownMailbox.address ?? undefined}
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--color-copper)] bg-[var(--color-copper-tint)] px-2 py-0.5 font-semibold text-[var(--color-copper)]"
+                      >
+                        <Inbox className="h-3 w-3" aria-hidden />
+                        {titleCase("Own mailbox")}
+                        {member.ownMailbox.status === "disconnected" ? ` · ${titleCase("disconnected")}` : ""}
+                      </span>
+                      {member.commonAccess && (
+                        <span className="rounded-full border border-[var(--color-border)] px-2 py-0.5 font-medium text-[var(--color-text-muted)]">
+                          {titleCase("Common")}: {MAILBOX_ACCESS_LABELS[member.commonAccess]}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 text-xs text-[var(--color-text-muted)]">
                       <p className="truncate">{member.jobTitle || titleCase("No job title")}</p>
@@ -463,6 +458,8 @@ export default function AdminTeamPage() {
           </div>
         )}
       </div>
+      ) : tab === "invite" ? (
+      <AdminInviteTeamPanel groups={groups} manageableFeatures={manageableFeatures} showMailboxAccess={showMailboxAccess} onToast={showToast} />
       ) : (
       <AdminGroupsPanel
         groups={groups}
@@ -578,7 +575,19 @@ export default function AdminTeamPage() {
                         </option>
                       ))}
                     </select>
+                    <AccessGroupHelp group={groups.find((g) => g.id === editingMember.groupId)} manageable={manageableFeatures} ownMailboxes={showMailboxAccess} />
                   </div>
+
+                  {showMailboxAccess && editingMember.commonAccess !== undefined && (
+                    <MailboxAccessSelect
+                      testId="team-edit-mailbox-access"
+                      value={accessDraft ?? (editingMember.commonAccessExplicit ? editingMember.commonAccess : "default")}
+                      onChange={setAccessDraft}
+                      hasOwnMailbox={Boolean(editingMember.ownMailbox)}
+                      groupRestricted={groups.find((g) => g.id === editingMember.groupId)?.restrictedFeatures}
+                      manageable={manageableFeatures}
+                    />
+                  )}
 
                   {!allowedFeatures && (
                     <>
@@ -654,28 +663,34 @@ export default function AdminTeamPage() {
                     </>
                   )}
 
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                      {titleCase("Set new password (optional)")}
-                    </label>
-                    <PasswordInput
-                      autoComplete="new-password"
-                      value={editingMember.newPassword ?? ""}
-                      onChange={(e) =>
-                        setMembers((prev) =>
-                          prev.map((m) =>
-                            m.id === editingMember.id ? { ...m, newPassword: e.target.value } : m
-                          )
-                        )
-                      }
-                      placeholder="••••••••"
-                    />
-                    <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                      {titleCase(
-                        "Leave blank to keep their current password. If you enter one and save, it replaces the old password and only the new one will work.",
-                      )}
+                  {editingMember.googleSignIn ? (
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Signs in with Google, so there is no password to set here.
                     </p>
-                  </div>
+                  ) : (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                        {titleCase("Set new password (optional)")}
+                      </label>
+                      <PasswordInput
+                        autoComplete="new-password"
+                        value={editingMember.newPassword ?? ""}
+                        onChange={(e) =>
+                          setMembers((prev) =>
+                            prev.map((m) =>
+                              m.id === editingMember.id ? { ...m, newPassword: e.target.value } : m
+                            )
+                          )
+                        }
+                        placeholder="••••••••"
+                      />
+                      <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {titleCase(
+                          "Leave blank to keep their current password. If you enter one and save, it replaces the old password and only the new one will work.",
+                        )}
+                      </p>
+                    </div>
+                  )}
 
                 <Link href={`/admin/analytics/${editingMember.id}`} className="btn-secondary w-full">
                   <BarChart3 className="h-4 w-4" aria-hidden />
@@ -705,142 +720,6 @@ export default function AdminTeamPage() {
                     {savingMemberId === editingMember.id ? titleCase("Saving...") : titleCase("Save changes")}
                   </button>
                 </div>
-              </div>
-            </form>
-          </div>,
-          document.body
-        )}
-      {addOpen &&
-        createPortal(
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <form
-              data-testid="team-add-staff-modal"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="team-add-staff-title"
-              className="flex max-h-[90vh] w-full max-w-md flex-col rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!busy && email.trim() && password.length >= 8) void createStaff();
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && !busy) setAddOpen(false);
-              }}
-            >
-              <div className="border-b border-[var(--color-border)] px-6 pb-4 pt-6">
-                <h2 id="team-add-staff-title" className="font-display text-lg font-bold text-[var(--color-text)]">
-                  {titleCase("Add staff member")}
-                </h2>
-              </div>
-              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-5">
-                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                  {titleCase("Work email")}
-                </label>
-                <input
-                  data-testid="team-new-email-input"
-                  type="email"
-                  autoComplete="off"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="colleague@company.com"
-                  className="input-field w-full text-sm"
-                />
-                <label className="mt-2 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                  {titleCase("Initial password (min. 8 characters)")}
-                </label>
-                <PasswordInput
-                  autoComplete="new-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                />
-                <label className="mt-2 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                  {titleCase("Display name")}
-                </label>
-                <input
-                  data-testid="team-new-display-name-input"
-                  value={newDisplayUsername}
-                  onChange={(e) => setNewDisplayUsername(e.target.value)}
-                  placeholder="Optional — defaults from email"
-                  className="input-field w-full text-sm"
-                />
-                <label className="mt-2 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                  {titleCase("Job title")}
-                </label>
-                <input
-                  value={newJobTitle}
-                  onChange={(e) => setNewJobTitle(e.target.value)}
-                  placeholder="Optional"
-                  className="input-field w-full text-sm"
-                />
-                <label className="mt-2 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                  {titleCase("Access group")}
-                </label>
-                <select
-                  data-testid="team-new-group-select"
-                  value={newGroupId}
-                  onChange={(e) => setNewGroupId(e.target.value)}
-                  className="input-field w-full text-sm"
-                >
-                  <option value="">{titleCase("Full access (no group)")}</option>
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
-                {!allowedFeatures && (
-                  <>
-                    <label className="mt-2 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                      {titleCase("Personal mobile (for incoming call transfer)")}
-                    </label>
-                    <input
-                      type="tel"
-                      value={newMobilePhone}
-                      onChange={(e) => setNewMobilePhone(e.target.value)}
-                      placeholder="+91 98765 43210"
-                      className="input-field w-full text-sm"
-                    />
-                    <label className="mt-2 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                      {titleCase("Assigned virtual number")}
-                    </label>
-                    {availableExotelNumbers.length > 0 ? (
-                      <select
-                        value={newExotelNumber}
-                        onChange={(e) => setNewExotelNumber(e.target.value)}
-                        className="input-field w-full text-sm"
-                      >
-                        <option value="">{titleCase("Not assigned")}</option>
-                        {availableExotelNumbers.map((n) => (
-                          <option key={n} value={n}>
-                            {n}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type="tel"
-                        value={newExotelNumber}
-                        onChange={(e) => setNewExotelNumber(e.target.value)}
-                        placeholder="+91… (loads from your Exotel account)"
-                        className="input-field w-full text-sm"
-                      />
-                    )}
-                  </>
-                )}
-              </div>
-              <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--color-border)] px-4 py-4 sm:px-6">
-                <button type="button" className="btn-ghost whitespace-nowrap px-4" disabled={busy} onClick={() => setAddOpen(false)}>
-                  Cancel
-                </button>
-                <button
-                  data-testid="team-create-staff-btn"
-                  type="submit"
-                  disabled={busy || !email.trim() || password.length < 8}
-                  className="btn-primary-copper whitespace-nowrap px-4"
-                >
-                  {busy ? titleCase("Creating…") : titleCase("Create staff account")}
-                </button>
               </div>
             </form>
           </div>,

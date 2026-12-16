@@ -36,7 +36,7 @@ export async function POST(
   }
 
   try {
-    const result = await modifyMessageLabels(auth.accessToken, id, { add, remove }, { mailboxKey: auth.mailboxOwnerId });
+    const result = await modifyMessageLabels(auth.accessToken, id, { add, remove }, { mailboxKey: auth.mailboxKey });
     return NextResponse.json({ messageId: id, labelIds: result.labelIds });
   } catch (e) {
     const err = e as Error & { code?: string };

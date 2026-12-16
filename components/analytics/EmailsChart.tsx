@@ -21,18 +21,26 @@ const TIP_GAP = 12;
  * globals.css): opened is the "good" aqua, responded blue, bounced the warning
  * orange.
  */
-const SEGMENTS = [
+type Segment = { key: "opened" | "replied" | "bounced" | "sent" | "gmailSent"; label: string; color: string };
+
+const ACTIVITY_SEGMENTS: readonly Segment[] = [
   { key: "opened", label: "Opened", color: "var(--viz-opened)" },
   { key: "replied", label: "Responded", color: "var(--viz-replied)" },
   { key: "bounced", label: "Bounced", color: "var(--viz-bounced)" },
-] as const;
+];
+
+/** The other view: where the period's emails were sent from. */
+const SENT_SEGMENTS: readonly Segment[] = [
+  { key: "sent", label: "From Nucleus", color: "var(--viz-from-nucleus)" },
+  { key: "gmailSent", label: "From Gmail", color: "var(--viz-from-gmail)" },
+];
 
 /** A segment is never drawn thinner than this, so rare bounces stay visible. */
 const MIN_SEGMENT_PX = 4;
 
-/** A column's height: its opens, responses and bounces added together. */
-function stackTotal(b: { opened: number; replied: number; bounced: number }): number {
-  return b.opened + b.replied + b.bounced;
+/** A column's height: its segments added together. */
+function stackTotal(b: Bucket, segments: readonly Segment[]): number {
+  return segments.reduce((n, seg) => n + b[seg.key], 0);
 }
 
 /** A bar segment with its data-end (top) rounded and its baseline end square. */
@@ -61,12 +69,16 @@ function plural(n: number, one: string): string {
  * number sent: an opened email that is also replied to counts in both, and a
  * reply counts on the day it arrives. The tooltip and the table view give the
  * number sent alongside.
+ *
+ * With `splitSent`, a switch offers a second view of the same periods: emails
+ * sent from Nucleus and emails sent straight from Gmail, stacked to the total.
  */
 export function EmailsChart({
   points,
   loading = false,
   scopeLabel = "from the whole team",
   reference,
+  splitSent = false,
 }: {
   points: DayPoint[];
   /** A reload is in flight: keep the previous chart on screen, dimmed, so the page doesn't jump. */
@@ -75,11 +87,16 @@ export function EmailsChart({
   scopeLabel?: string;
   /** An optional comparison line over the bars, e.g. the team average. Same days as `points`; drawn at the same opened + responded + bounced total as a column. */
   reference?: { label: string; points: DayPoint[] };
+  /** Emails sent straight from Gmail are counted for these points, so show them. */
+  splitSent?: boolean;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
   const [asTable, setAsTable] = useState(false);
+  const [view, setView] = useState<"activity" | "sent">("activity");
+  const showSent = splitSent && view === "sent";
+  const segments = showSent ? SENT_SEGMENTS : ACTIVITY_SEGMENTS;
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -96,21 +113,26 @@ export function EmailsChart({
   const refValues = useMemo(() => {
     if (!reference || reference.points.length !== points.length) return null;
     const refBuckets = bucketPoints(reference.points, { dayMax: 45, weekMax: 270 }).buckets;
-    return refBuckets.length === buckets.length ? refBuckets.map(stackTotal) : null;
-  }, [reference, points.length, buckets.length]);
-  const grandTotal = useMemo(() => buckets.reduce((n, b) => n + b.sent, 0), [buckets]);
+    return refBuckets.length === buckets.length ? refBuckets.map((b) => stackTotal(b, segments)) : null;
+  }, [reference, points.length, buckets.length, segments]);
+  const grandTotal = useMemo(() => buckets.reduce((n, b) => n + b.sent + b.gmailSent, 0), [buckets]);
   const totals = useMemo(
     () => ({
+      sent: buckets.reduce((n, b) => n + b.sent, 0),
+      gmailSent: buckets.reduce((n, b) => n + b.gmailSent, 0),
       opened: buckets.reduce((n, b) => n + b.opened, 0),
       replied: buckets.reduce((n, b) => n + b.replied, 0),
       bounced: buckets.reduce((n, b) => n + b.bounced, 0),
     }),
     [buckets]
   );
-  const activityTotal = totals.opened + totals.replied + totals.bounced;
-  const peak = useMemo(() => buckets.reduce((best, b, i) => (stackTotal(b) > stackTotal(buckets[best] ?? b) ? i : best), 0), [buckets]);
+  const shownTotal = segments.reduce((n, seg) => n + totals[seg.key], 0);
+  const peak = useMemo(
+    () => buckets.reduce((best, b, i) => (stackTotal(b, segments) > stackTotal(buckets[best] ?? b, segments) ? i : best), 0),
+    [buckets, segments]
+  );
   // A floor of 4 so one or two events don't draw a bar that spans the whole height.
-  const ticks = useMemo(() => niceTicks(Math.max(4, ...buckets.map(stackTotal), ...(refValues ?? []))), [buckets, refValues]);
+  const ticks = useMemo(() => niceTicks(Math.max(4, ...buckets.map((b) => stackTotal(b, segments)), ...(refValues ?? []))), [buckets, refValues, segments]);
 
   const innerW = Math.max(0, width - MARGIN.left - MARGIN.right);
   const innerH = HEIGHT - MARGIN.top - MARGIN.bottom;
@@ -136,14 +158,40 @@ export function EmailsChart({
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="font-display text-[15px] font-bold text-[var(--color-text)]">Email activity over time</h2>
+          <h2 className="font-display text-[15px] font-bold text-[var(--color-text)]">{showSent ? "Emails sent over time" : "Email activity over time"}</h2>
           <p className="mt-0.5 text-[12.5px] text-[var(--color-text-muted)]">
             {unitNoun(unit)} · {plural(grandTotal, "email")} {scopeLabel}
           </p>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {splitSent && (
+            <div role="group" aria-label="Chart shows" className="flex gap-0.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-offset)] p-0.5">
+              {(
+                [
+                  ["activity", "Activity"],
+                  ["sent", "Nucleus vs Gmail"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  data-testid={`analytics-chart-view-${key}`}
+                  aria-pressed={view === key}
+                  onClick={() => setView(key)}
+                  className={cn(
+                    "whitespace-nowrap rounded-md px-2.5 py-0.5 text-[12px] font-semibold transition-colors",
+                    view === key
+                      ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm"
+                      : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           <ul className="flex flex-wrap items-center gap-x-4 gap-y-1" aria-label="Legend">
-            {SEGMENTS.map((seg) => (
+            {segments.map((seg) => (
               <li key={seg.key} className="flex items-center gap-1.5 text-[12.5px] text-[var(--color-text-muted)]">
                 <span aria-hidden className="h-2.5 w-2.5 rounded-[3px]" style={{ background: seg.color }} />
                 {seg.label}
@@ -176,8 +224,8 @@ export function EmailsChart({
               <thead className="sticky top-0 bg-[var(--color-surface-offset)] text-[11px] uppercase tracking-wider text-[var(--color-text-muted)]">
                 <tr>
                   <th className="px-3 py-2">Period</th>
-                  <th className="px-3 py-2 text-right">Sent</th>
-                  {SEGMENTS.map((o) => (
+                  <th className="px-3 py-2 text-right">{splitSent ? "Total sent" : "Sent"}</th>
+                  {segments.map((o) => (
                     <th key={o.key} className="px-3 py-2 text-right">{o.label}</th>
                   ))}
                   {refValues && reference && <th className="px-3 py-2 text-right">{reference.label}</th>}
@@ -187,8 +235,8 @@ export function EmailsChart({
                 {buckets.map((b, i) => (
                   <tr key={b.key}>
                     <td className="px-3 py-1.5 text-[var(--color-text)]">{b.rangeLabel}</td>
-                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--color-text)]">{b.sent.toLocaleString("en-IN")}</td>
-                    {SEGMENTS.map((o) => (
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--color-text)]">{(b.sent + b.gmailSent).toLocaleString("en-IN")}</td>
+                    {segments.map((o) => (
                       <td key={o.key} className="px-3 py-1.5 text-right text-[var(--color-text-muted)]">{b[o.key].toLocaleString("en-IN")}</td>
                     ))}
                     {refValues && <td className="px-3 py-1.5 text-right text-[var(--color-text-muted)]">{fmtAvg(refValues[i])}</td>}
@@ -199,7 +247,7 @@ export function EmailsChart({
           </div>
         ) : (
           <div ref={wrapRef} className="relative" style={{ height: HEIGHT }} onPointerLeave={() => setHover(null)}>
-            {grandTotal === 0 || activityTotal === 0 ? (
+            {grandTotal === 0 || shownTotal === 0 ? (
               <div className="flex h-full flex-col items-center justify-center text-center">
                 <p className="text-[14px] font-semibold text-[var(--color-text)]">
                   {grandTotal === 0 ? "No emails sent in this range" : "No opens, responses or bounces in this range yet"}
@@ -210,7 +258,7 @@ export function EmailsChart({
               </div>
             ) : (
               width > 0 && (
-                <svg width={width} height={HEIGHT} role="img" aria-label={`Stacked column chart, ${unitNoun(unit).toLowerCase()} opened, responded and bounced, from ${grandTotal} emails sent`}>
+                <svg width={width} height={HEIGHT} role="img" aria-label={`Stacked column chart, ${unitNoun(unit).toLowerCase()} ${segments.map((seg) => seg.label.toLowerCase()).join(", ")}, ${grandTotal} emails sent`}>
                   {/* Gridlines and y ticks: hairline, solid, recessive. */}
                   {ticks.map((t) => (
                     <g key={t}>
@@ -245,7 +293,7 @@ export function EmailsChart({
                           // segment below it gives up GAP at its top edge so a surface-coloured
                           // line separates them. A segment is never thinner than MIN_SEGMENT_PX,
                           // so a rare bounce stays visible.
-                          const parts = SEGMENTS.filter((seg) => b[seg.key] > 0);
+                          const parts = segments.filter((seg) => b[seg.key] > 0);
                           let yBottom = y(0);
                           return parts.map((seg, idx) => {
                             const h = Math.max(MIN_SEGMENT_PX, (b[seg.key] / yMax) * innerH);
@@ -278,16 +326,16 @@ export function EmailsChart({
                   )}
 
                   {/* One selective direct label: the peak. */}
-                  {buckets[peak] && stackTotal(buckets[peak]) > 0 && (
+                  {buckets[peak] && stackTotal(buckets[peak], segments) > 0 && (
                     <text
                       x={MARGIN.left + band * peak + band / 2}
-                      y={y(stackTotal(buckets[peak])) - 6}
+                      y={y(stackTotal(buckets[peak], segments)) - 6}
                       textAnchor="middle"
                       fontSize={11}
                       fontWeight={600}
                       fill="var(--color-text-muted)"
                     >
-                      {stackTotal(buckets[peak]).toLocaleString("en-IN")}
+                      {stackTotal(buckets[peak], segments).toLocaleString("en-IN")}
                     </text>
                   )}
 
@@ -318,7 +366,7 @@ export function EmailsChart({
                       fill="transparent"
                       tabIndex={0}
                       role="img"
-                      aria-label={`${b.rangeLabel}: ${b.opened} opened, ${b.replied} responded, ${b.bounced} bounced, from ${b.sent} sent`}
+                      aria-label={`${b.rangeLabel}: ${segments.map((seg) => `${b[seg.key]} ${seg.label.toLowerCase()}`).join(", ")}, ${b.sent + b.gmailSent} emails sent`}
                       onPointerMove={() => setHover(i)}
                       onFocus={() => setHover(i)}
                       onBlur={() => setHover(null)}
@@ -337,7 +385,7 @@ export function EmailsChart({
               >
                 <p className="text-[12px] font-semibold text-[var(--color-text)]">{hovered.rangeLabel}</p>
                 <ul className="mt-1.5 space-y-1">
-                  {SEGMENTS.map((seg) => (
+                  {segments.map((seg) => (
                     <li key={seg.key} className="flex items-center justify-between gap-2 text-[12px]">
                       <span className="flex items-center gap-1.5 text-[var(--color-text-muted)]">
                         <span aria-hidden className="h-2.5 w-2.5 rounded-[3px]" style={{ background: seg.color }} />
@@ -347,8 +395,8 @@ export function EmailsChart({
                     </li>
                   ))}
                   <li className="flex items-center justify-between gap-2 border-t border-[var(--color-border)] pt-1 text-[12px]">
-                    <span className="text-[var(--color-text-muted)]">Emails sent</span>
-                    <span className="font-semibold tabular-nums text-[var(--color-text)]">{hovered.sent.toLocaleString("en-IN")}</span>
+                    <span className="text-[var(--color-text-muted)]">{splitSent ? "Total sent" : "Emails sent"}</span>
+                    <span className="font-semibold tabular-nums text-[var(--color-text)]">{(hovered.sent + hovered.gmailSent).toLocaleString("en-IN")}</span>
                   </li>
                   {refValues && reference && hover !== null && (
                     <li className="flex items-center justify-between gap-2 border-t border-[var(--color-border)] pt-1 text-[12px]">

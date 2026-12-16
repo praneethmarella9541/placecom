@@ -212,6 +212,10 @@ export async function listMessageIdsPage(
     maxResults: number;
     pageToken?: string;
     q?: string;
+    /** Only messages carrying every one of these labels. */
+    labelIds?: string[];
+    /** Also list messages in Spam and Trash, which Gmail leaves out by default. */
+    includeSpamTrash?: boolean;
     mailboxKey?: string;
     priority?: GmailPriority;
   }
@@ -221,6 +225,8 @@ export async function listMessageIdsPage(
   });
   if (options.pageToken) params.set("pageToken", options.pageToken);
   if (options.q) params.set("q", options.q);
+  for (const id of options.labelIds ?? []) params.append("labelIds", id);
+  if (options.includeSpamTrash) params.set("includeSpamTrash", "true");
 
   const url = `${GMAIL_API}/messages?${params.toString()}`;
   let res: Response;

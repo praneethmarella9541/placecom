@@ -11,6 +11,9 @@
     },
     "app/api/drive/upload-session/route.ts": {
       "maxDuration": 60
+    },
+    "app/api/cron/gmail-sent/route.ts": {
+      "maxDuration": 300
     }
   }
 }

@@ -6,7 +6,11 @@ import { Info } from "lucide-react";
 /** What each analytics number means — one line per card, shown from its info icon. */
 export const METRIC_HELP = {
   sent: "Every email your team sent in this range: new emails, replies and sequence emails.",
+  totalSent: "Every email sent in this range: from Nucleus, plus straight from Gmail.",
+  fromNucleus: "Emails your team sent from Nucleus: new emails, replies and sequence emails. The admin's own are not included.",
+  fromGmail: "Emails sent outside Nucleus, in Gmail or any other app that uses a connected mailbox. Counted once an hour.",
   opened: "Emails sent in this range that the recipient opened.",
+  openedNucleus: "Emails sent from Nucleus in this range that the recipient opened. Opens can't be measured for emails sent from Gmail.",
   responded: "Replies recipients sent back in this range.",
   bounced: "Addresses your emails in this range couldn't be delivered to.",
 } as const;

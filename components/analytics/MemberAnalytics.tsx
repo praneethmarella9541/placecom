@@ -13,12 +13,15 @@ import { InfoTip, METRIC_HELP } from "@/components/analytics/InfoTip";
 import { apiSeriesToPoints, percent, relativeDay, teamAveragePoints, type ApiDayPoint, type DayPoint } from "@/lib/analytics-chart";
 
 type Totals = {
+  /** Sent from Nucleus; `gmailSent` = straight from Gmail, from their own mailbox. */
   emailsSent: number;
+  gmailSent?: number;
   opened?: number;
   /** Emails whose opens can be measured — the open rate's base. */
   openTracked?: number;
   replied?: number;
   bounced?: number;
+  gmailBounced?: number;
   recipients?: number;
   lastEmailAt?: string | null;
   tokensIn: number;
@@ -134,8 +137,11 @@ export function MemberAnalytics({ userId, self = false }: { userId?: string; sel
     [userId, self]
   );
 
-  const activeDays = useMemo(() => (user?.series ?? []).filter((d) => d.messages > 0).length, [user]);
+  const activeDays = useMemo(() => (user?.series ?? []).filter((d) => d.messages + (d.gmailSent ?? 0) > 0).length, [user]);
   const memberPoints = useMemo(() => (user?.series ? apiSeriesToPoints(user.series) : []), [user]);
+
+  const gmailSent = user?.totals.gmailSent ?? 0;
+  const gmailBounced = user?.totals.gmailBounced ?? 0;
 
   useEffect(() => {
     void load(range);
@@ -219,9 +225,9 @@ export function MemberAnalytics({ userId, self = false }: { userId?: string; sel
         <section aria-label="Summary" className="relative z-10 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
             label="Emails sent"
-            info={METRIC_HELP.sent}
-            value={user.totals.emailsSent.toLocaleString("en-IN")}
-            sub={`${activeDays} of ${user.series?.length ?? 0} days · last ${relativeDay(user.totals.lastEmailAt).toLowerCase()}`}
+            info={gmailSent > 0 ? METRIC_HELP.totalSent : METRIC_HELP.sent}
+            value={(user.totals.emailsSent + gmailSent).toLocaleString("en-IN")}
+            sub={gmailSent > 0 ? `${user.totals.emailsSent.toLocaleString("en-IN")} from Nucleus · ${gmailSent.toLocaleString("en-IN")} from Gmail` : `${activeDays} of ${user.series?.length ?? 0} days · last ${relativeDay(user.totals.lastEmailAt).toLowerCase()}`}
             accent="#1a73e8"
           />
           <StatCard
@@ -247,7 +253,9 @@ export function MemberAnalytics({ userId, self = false }: { userId?: string; sel
             info={METRIC_HELP.bounced}
             value={(user.totals.bounced ?? 0).toLocaleString("en-IN")}
             sub={
-              (user.totals.recipients ?? 0) > 0
+              gmailBounced > 0
+                ? `${((user.totals.bounced ?? 0) - gmailBounced).toLocaleString("en-IN")} from Nucleus · ${gmailBounced.toLocaleString("en-IN")} from Gmail`
+                : (user.totals.recipients ?? 0) > 0
                 ? `${percent(user.totals.bounced ?? 0, user.totals.recipients ?? 0)} of recipients`
                 : "No emails in this range"
             }
@@ -269,6 +277,7 @@ export function MemberAnalytics({ userId, self = false }: { userId?: string; sel
       {!loading && user && memberPoints.length > 0 && (
         <EmailsChart
           points={memberPoints}
+          splitSent={gmailSent > 0}
           scopeLabel={self ? "by you" : "by this member"}
           reference={teamAverage ? { label: "Team average activity", points: teamAverage } : undefined}
         />

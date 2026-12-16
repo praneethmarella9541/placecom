@@ -7,6 +7,7 @@ import { personalEmailCompanyLabel } from "@/lib/personal-email-domains";
 import { countEmailsByCompany, countEmailsByMember, type Outcomes, type ResponseRow, type SequenceSendRow, type TrackingRow, type CompanyEmailCounts } from "@/lib/analytics-emails";
 import { dbErrorMessage } from "@/lib/api-error";
 import { teamAveragePoints } from "@/lib/analytics-chart";
+import { loadGmailCounts, type GmailMailbox } from "@/lib/analytics-gmail";
 
 export const runtime = "nodejs";
 
@@ -25,10 +26,13 @@ type JobRow = {
 
 type DaySeriesPoint = {
   date: string; // YYYY-MM-DD
-  /** Emails sent that day (composer + sequences), and what has become of them since. */
+  /** Emails sent from Nucleus that day (composer + sequences), and what has become of them since. */
   messages: number;
+  /** Emails sent that day straight from Gmail, from this member's own mailbox. */
+  gmailSent: number;
   opened: number;
   replied: number;
+  /** Includes failed addresses on emails sent from Gmail. */
   bounced: number;
   tokens: number;
 };
@@ -41,13 +45,16 @@ type UserAnalytics = {
   /** The member's access group, when one is assigned (team_groups.name). */
   groupName: string | null;
   totals: {
+    /** Sent from Nucleus. `gmailSent` = sent straight from Gmail, from their own mailbox. */
     emailsSent: number;
+    gmailSent: number;
     /** Of emailsSent: opened and bounced; `openTracked` = those whose opens can be measured (the open rate's base). `replied` = replies received in the range (each message). */
     opened: number;
     openTracked: number;
     replied: number;
-    /** Addresses that couldn't be delivered to, and addresses emailed (the bounce rate's base). */
+    /** Addresses that couldn't be delivered to; `gmailBounced` of them on emails sent from Gmail. `recipients` = addresses emailed from Nucleus (the bounce rate's base). */
     bounced: number;
+    gmailBounced: number;
     recipients: number;
     /** ISO time of their most recent email in the range, or null. */
     lastEmailAt: string | null;
@@ -72,6 +79,7 @@ function emptySeries(fromUtc: Date, toUtc: Date): DaySeriesPoint[] {
     series.push({
       date: d.toISOString().slice(0, 10),
       messages: 0,
+      gmailSent: 0,
       opened: 0,
       replied: 0,
       bounced: 0,
@@ -277,6 +285,18 @@ export async function GET(request: Request) {
     return full.error && /column|42703/i.test(full.error) ? page("id, user_id, sent_at, gmail_thread_id, opened, bounced") : full;
   };
 
+  // Mail sent straight from Gmail, counted per mailbox. A member's own mailbox is
+  // credited to them. The admin's is the team's shared one: several people use that
+  // login, so Gmail can't say who sent what, and it is only shown to the admin, as
+  // its own line.
+  const adminIds = new Set((profiles ?? []).filter((p) => p.role === "admin").map((p) => p.id as string));
+  const gmailOwnerIds = wantCompanies
+    ? []
+    : isAdmin && !requestedUserId
+      ? (profiles ?? []).map((p) => p.id as string)
+      : userIdsForQuery.filter((id) => !adminIds.has(id));
+  const gmailPromise = loadGmailCounts(svc, gmailOwnerIds, sinceIso, queryUpperIso);
+
   // Paged: PostgREST silently stops at 1,000 rows per request, and sequences
   // send enough mail to cross that inside one 180-day window.
   const [emailsRes, jobsRes, seqRes, responsesRes, ...emailEntries] = await Promise.all([
@@ -324,12 +344,19 @@ export async function GET(request: Request) {
     ...emailPromises,
   ]);
 
+  const gmailByOwner = await gmailPromise;
+  const sharedMailboxes = Array.from(gmailByOwner.values()).filter((m) => adminIds.has(m.ownerId));
+
   lap("data");
   if (allTime) {
     const firsts = [
       emailsRes.data[0]?.sent_at,
       jobsRes.data[0]?.created_at,
       seqRes.data[0]?.created_at,
+      // Only mailboxes this answer shows; a colleague's dates must not shape a member's chart.
+      ...Array.from(gmailByOwner.values())
+        .filter((m) => adminIds.has(m.ownerId) || teamUserIds.includes(m.ownerId))
+        .map((m) => Array.from(m.days.keys()).sort()[0]),
     ].filter((v): v is string => typeof v === "string" && v.length > 0);
     if (firsts.length > 0) {
       fromUtc = new Date(firsts.sort()[0]);
@@ -376,10 +403,12 @@ export async function GET(request: Request) {
 
     const totals = {
       emailsSent: 0,
+      gmailSent: 0,
       opened: 0,
       openTracked: 0,
       replied: 0,
       bounced: 0,
+      gmailBounced: 0,
       recipients: 0,
       lastEmailAt: null as string | null,
       tokensIn: 0,
@@ -403,6 +432,20 @@ export async function GET(request: Request) {
         series[i].messages += day.sent;
         series[i].opened += day.opened;
         series[i].replied += day.replied;
+        series[i].bounced += day.bounced;
+      });
+    }
+
+    // Sent straight from Gmail, from the member's own mailbox
+    const gmail = adminIds.has(uid) ? undefined : gmailByOwner.get(uid);
+    if (gmail) {
+      totals.gmailSent = gmail.sent;
+      totals.gmailBounced = gmail.bounced;
+      totals.bounced += gmail.bounced;
+      gmail.days.forEach((day, key) => {
+        const i = dayIdx.get(key);
+        if (i === undefined) return;
+        series[i].gmailSent += day.sent;
         series[i].bounced += day.bounced;
       });
     }
@@ -440,19 +483,23 @@ export async function GET(request: Request) {
   const accountTotals = result.reduce(
     (acc, u) => ({
       emailsSent: acc.emailsSent + u.totals.emailsSent,
+      gmailSent: acc.gmailSent + u.totals.gmailSent,
       opened: acc.opened + u.totals.opened,
       openTracked: acc.openTracked + u.totals.openTracked,
       replied: acc.replied + u.totals.replied,
       bounced: acc.bounced + u.totals.bounced,
+      gmailBounced: acc.gmailBounced + u.totals.gmailBounced,
       recipients: acc.recipients + u.totals.recipients,
       costUsd: Math.round((acc.costUsd + u.totals.costUsd) * 10000) / 10000,
     }),
     {
       emailsSent: 0,
+      gmailSent: sharedMailboxes.reduce((n, m) => n + m.sent, 0),
       opened: 0,
       openTracked: 0,
       replied: 0,
-      bounced: 0,
+      bounced: sharedMailboxes.reduce((n, m) => n + m.bounced, 0),
+      gmailBounced: sharedMailboxes.reduce((n, m) => n + m.bounced, 0),
       recipients: 0,
       costUsd: 0,
     }
@@ -477,6 +524,11 @@ export async function GET(request: Request) {
       ...(teamAverage ? { teamAverage } : {}),
       ...(breakdown ? { companies, companyEmails: breakdown.emails, multiCompanyEmails: breakdown.multiCompanyEmails } : {}),
       accountTotals,
+      gmail: {
+        mailboxes: Array.from(gmailByOwner.values())
+          .filter((m) => adminIds.has(m.ownerId) || teamUserIds.includes(m.ownerId))
+          .map((m) => gmailMailboxView(m, adminIds.has(m.ownerId))),
+      },
       windowDays,
       allTime,
       from: fromUtc.toISOString().slice(0, 10),
@@ -492,6 +544,15 @@ export async function GET(request: Request) {
       },
     }
   );
+}
+
+/** A mailbox as the page needs it. Only a shared mailbox sends its days: a member's are already in their series. */
+function gmailMailboxView({ days, ...mailbox }: GmailMailbox, shared: boolean) {
+  return {
+    ...mailbox,
+    shared,
+    days: shared ? Array.from(days, ([date, d]) => ({ date, ...d })) : [],
+  };
 }
 
 type CompanyBreakdownRow = CompanyEmailCounts & { name: string; logoUrl: string | null; personal: boolean };

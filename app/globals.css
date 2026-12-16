@@ -1128,9 +1128,14 @@
   --viz-opened: var(--viz-series-3);
   --viz-bounced: var(--viz-series-2);
   --viz-replied: var(--viz-series-1);
+  /* Where emails were sent from: two hues the outcomes above don't use. */
+  --viz-from-nucleus: #6a4ce2;
+  --viz-from-gmail: #f2a600;
 }
 :root[data-theme="dark"] .viz-emails {
   --viz-series-1: #3987e5;
   --viz-series-2: #d95926;
   --viz-series-3: #199e70;
+  --viz-from-nucleus: #9887ef;
+  --viz-from-gmail: #d28e05;
 }

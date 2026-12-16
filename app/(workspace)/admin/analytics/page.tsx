@@ -7,16 +7,19 @@ import { titleCase } from "@/lib/title-case";
 import { DateRangePicker, rangeDayCount, rangeEndingToday, type DateRange } from "@/components/DateRangePicker";
 import { SHOW_SPEND, SHOW_TOKENS } from "@/lib/analytics-flags";
 import { EmailsChart } from "@/components/analytics/EmailsChart";
+import { GmailMailboxes, type GmailMailboxView } from "@/components/analytics/GmailMailboxes";
 import { InfoTip, METRIC_HELP } from "@/components/analytics/InfoTip";
 import { fetchAnalytics } from "@/lib/analytics-prefetch";
 import { Sparkline } from "@/components/analytics/Sparkline";
 import { apiSeriesToPoints, bucketPoints, percent, relativeDay, toCsv, type DayPoint } from "@/lib/analytics-chart";
-import { ArrowLeft, ChevronRight, Cpu, Download, IndianRupee, Loader2, Mail, MailOpen, MailX, Reply } from "lucide-react";
+import { ArrowLeft, ChevronRight, Cpu, Download, IndianRupee, Loader2, Mail, MailOpen, Mails, MailX, Reply, Send } from "lucide-react";
 
 type ApiDayPoint = {
   date: string;
-  /** Emails sent that day, and what has become of them since. */
+  /** Emails sent from Nucleus that day, and what has become of them since. */
   messages: number;
+  /** Emails sent that day straight from Gmail, from the member's own mailbox. */
+  gmailSent?: number;
   opened?: number;
   replied?: number;
   bounced?: number;
@@ -24,13 +27,16 @@ type ApiDayPoint = {
 };
 
 type Totals = {
+  /** Sent from Nucleus; `gmailSent` = straight from Gmail, from their own mailbox. */
   emailsSent: number;
+  gmailSent?: number;
   opened: number;
   /** Emails whose opens can be measured — the open rate's base. */
   openTracked: number;
   replied: number;
   /** Addresses that couldn't be delivered to; `recipients` = addresses emailed. */
   bounced: number;
+  gmailBounced?: number;
   recipients?: number;
   lastEmailAt?: string | null;
   tokensIn: number;
@@ -40,10 +46,13 @@ type Totals = {
 
 type AccountTotals = {
   emailsSent: number;
+  /** Includes the shared mailbox, which no member's own total does. */
+  gmailSent?: number;
   opened: number;
   openTracked: number;
   replied: number;
   bounced: number;
+  gmailBounced?: number;
   recipients?: number;
   costUsd: number;
 };
@@ -133,12 +142,18 @@ function OutcomeCell({ count, base, bad = false }: { count: number; base: number
   );
 }
 
+/** Everything a member sent: from Nucleus, plus Gmail when their own mailbox is connected. */
+function totalSent(t: Totals): number {
+  return t.emailsSent + (t.gmailSent ?? 0);
+}
+
 const TH = "px-4 py-3 text-[11px] font-semibold uppercase tracking-widest text-[var(--color-text-faint)]";
 
 export default function AdminAnalyticsPage() {
   const router = useRouter();
   const [users, setUsers] = useState<UserAnalytics[]>([]);
   const [accountTotals, setAccountTotals] = useState<AccountTotals | null>(null);
+  const [mailboxes, setMailboxes] = useState<GmailMailboxView[]>([]);
   const [balance, setBalance] = useState<ExotelBalance | null>(null);
   const [balanceLoading, setBalanceLoading] = useState(SHOW_SPEND);
   const [loading, setLoading] = useState(true);
@@ -162,7 +177,7 @@ export default function AdminAnalyticsPage() {
     })();
   }, []);
 
-  type AnalyticsResponse = { users?: UserAnalytics[]; accountTotals?: AccountTotals; windowDays?: number; error?: string };
+  type AnalyticsResponse = { users?: UserAnalytics[]; accountTotals?: AccountTotals; gmail?: { mailboxes: GmailMailboxView[] }; windowDays?: number; error?: string };
 
   /**
    * Ranges already fetched while on this page, so switching back to one is
@@ -177,6 +192,7 @@ export default function AdminAnalyticsPage() {
   const apply = useCallback((j: AnalyticsResponse) => {
     setUsers(j.users ?? []);
     setAccountTotals(j.accountTotals ?? null);
+    setMailboxes(j.gmail?.mailboxes ?? []);
   }, []);
 
   const load = useCallback(async (r: DateRange) => {
@@ -210,7 +226,7 @@ export default function AdminAnalyticsPage() {
       [...users].sort((a, b) =>
         SHOW_SPEND
           ? b.totals.costUsd - a.totals.costUsd
-          : b.totals.emailsSent - a.totals.emailsSent ||
+          : totalSent(b.totals) - totalSent(a.totals) ||
             (SHOW_TOKENS ? b.totals.tokensIn + b.totals.tokensOut - (a.totals.tokensIn + a.totals.tokensOut) : 0)
       ),
     [users]
@@ -222,7 +238,7 @@ export default function AdminAnalyticsPage() {
   );
   const activeMembers = useMemo(
     () =>
-      users.filter((u) => u.totals.emailsSent > 0 || (SHOW_TOKENS && u.totals.tokensIn + u.totals.tokensOut > 0))
+      users.filter((u) => totalSent(u.totals) > 0 || (SHOW_TOKENS && u.totals.tokensIn + u.totals.tokensOut > 0))
         .length,
     [users]
   );
@@ -232,19 +248,28 @@ export default function AdminAnalyticsPage() {
   const teamPoints = useMemo<DayPoint[]>(() => {
     const first = users[0]?.series;
     if (!first) return [];
+    const shared = new Map<string, { sent: number; bounced: number }>();
+    for (const m of mailboxes) {
+      for (const d of m.days) {
+        const s = shared.get(d.date) ?? { sent: 0, bounced: 0 };
+        shared.set(d.date, { sent: s.sent + d.sent, bounced: s.bounced + d.bounced });
+      }
+    }
     return first.map((d, i) => {
-      const day = { date: d.date, sent: 0, opened: 0, replied: 0, bounced: 0 };
+      const fromShared = shared.get(d.date);
+      const day = { date: d.date, sent: 0, gmailSent: fromShared?.sent ?? 0, opened: 0, replied: 0, bounced: fromShared?.bounced ?? 0 };
       for (const u of users) {
         const p = u.series[i];
         if (!p) continue;
         day.sent += p.messages;
+        day.gmailSent += p.gmailSent ?? 0;
         day.opened += p.opened ?? 0;
         day.replied += p.replied ?? 0;
         day.bounced += p.bounced ?? 0;
       }
       return day;
     });
-  }, [users]);
+  }, [users, mailboxes]);
 
   const sparkByUser = useMemo(() => {
     const map = new Map<string, ReturnType<typeof bucketPoints>["buckets"]>();
@@ -253,13 +278,13 @@ export default function AdminAnalyticsPage() {
   }, [users]);
   const sparkMax = useMemo(() => {
     let max = 1;
-    sparkByUser.forEach((buckets) => buckets.forEach((b) => { if (b.sent > max) max = b.sent; }));
+    sparkByUser.forEach((buckets) => buckets.forEach((b) => { max = Math.max(max, b.sent + b.gmailSent); }));
     return max;
   }, [sparkByUser]);
 
   /** Downloads what the table shows, for the selected range. Built in the browser from the data already loaded. */
   function exportCsv() {
-    const header = ["Member", "Email", "Access group", "Emails sent", "Opened", "Responded", "Bounced", "Last email"];
+    const header = ["Member", "Email", "Access group", "Total sent", "Sent from Nucleus", "Sent from Gmail", "Opened", "Responded", "Bounced", "Last email"];
     if (SHOW_TOKENS) header.push("AI tokens");
     if (SHOW_SPEND) header.push("API cost (USD)");
     const rows = sorted.map((u) => {
@@ -267,7 +292,9 @@ export default function AdminAnalyticsPage() {
         u.displayUsername || u.email || u.userId,
         u.email,
         u.groupName || u.role,
+        totalSent(u.totals),
         u.totals.emailsSent,
+        u.totals.gmailSent ?? 0,
         u.totals.opened,
         u.totals.replied,
         u.totals.bounced,
@@ -277,6 +304,10 @@ export default function AdminAnalyticsPage() {
       if (SHOW_SPEND) row.push(u.totals.costUsd);
       return row;
     });
+    // Nobody's row includes these, so without them the columns wouldn't add up to the totals on screen.
+    for (const m of mailboxes) {
+      if (m.shared) rows.push(["Shared mailbox (sent from Gmail)", m.address, "", m.sent, 0, m.sent, "", "", m.bounced, ""]);
+    }
     // BOM so Excel reads names with accents as UTF-8.
     const blob = new Blob(["\uFEFF" + toCsv([header, ...rows])], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -286,6 +317,10 @@ export default function AdminAnalyticsPage() {
     a.click();
     URL.revokeObjectURL(url);
   }
+
+  const gmailCounted = mailboxes.some((m) => m.countedTo);
+  const gmailTotal = accountTotals?.gmailSent ?? 0;
+  const gmailBounced = accountTotals?.gmailBounced ?? 0;
 
   // From the selected range, not the last answer, so it changes the moment a range is picked.
   const selectedDays = range.allTime ? 0 : rangeDayCount(range);
@@ -362,18 +397,40 @@ export default function AdminAnalyticsPage() {
       {/* ── Summary cards ───────────────────────────────────── */}
       <section aria-label="Summary" className="animate-fade-up relative z-10" style={{ animationDelay: "140ms", animationFillMode: "both" }}>
         {loading ? (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {[0, 1, 2, 3].map((i) => <div key={i} className="skeleton-shimmer h-[92px] rounded-2xl" />)}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {[0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="skeleton-shimmer h-[92px] rounded-2xl" />)}
           </div>
         ) : accountTotals ? (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <KpiCard
-              icon={Mail}
-              label="Emails sent"
+              icon={Mails}
+              label="Total emails sent"
+              value={(accountTotals.emailsSent + gmailTotal).toLocaleString("en-IN")}
+              sub={gmailCounted ? "From Nucleus and Gmail together" : "From Nucleus. Gmail isn't counted yet"}
+              accent="#1a73e8"
+              info={METRIC_HELP.totalSent}
+            />
+            <KpiCard
+              icon={Send}
+              label="Sent from Nucleus"
               value={accountTotals.emailsSent.toLocaleString("en-IN")}
               sub={`${activeMembers} of ${users.length} members sent email`}
-              accent="#1a73e8"
-              info={METRIC_HELP.sent}
+              accent="#6a4ce2"
+              info={METRIC_HELP.fromNucleus}
+            />
+            <KpiCard
+              icon={Mail}
+              label="Sent from Gmail"
+              value={gmailCounted ? gmailTotal.toLocaleString("en-IN") : "—"}
+              sub={
+                !gmailCounted
+                  ? "Not counted yet"
+                  : mailboxes.some((m) => m.status !== "ok")
+                    ? "A mailbox needs attention, see below"
+                    : `From ${mailboxes.length} connected mailbox${mailboxes.length === 1 ? "" : "es"}`
+              }
+              accent="#b06f00"
+              info={METRIC_HELP.fromGmail}
             />
             <KpiCard
               icon={MailOpen}
@@ -381,7 +438,7 @@ export default function AdminAnalyticsPage() {
               value={accountTotals.opened.toLocaleString("en-IN")}
               sub={accountTotals.openTracked > 0 ? `${percent(accountTotals.opened, accountTotals.openTracked)} of tracked emails` : "No tracked emails"}
               accent="#188038"
-              info={METRIC_HELP.opened}
+              info={METRIC_HELP.openedNucleus}
             />
             <KpiCard
               icon={Reply}
@@ -396,9 +453,11 @@ export default function AdminAnalyticsPage() {
               label="Bounced"
               value={accountTotals.bounced.toLocaleString("en-IN")}
               sub={
-                (accountTotals.recipients ?? 0) > 0
-                  ? `${percent(accountTotals.bounced, accountTotals.recipients ?? 0)} of recipients`
-                  : "No emails in this range"
+                gmailBounced > 0
+                  ? `${(accountTotals.bounced - gmailBounced).toLocaleString("en-IN")} from Nucleus · ${gmailBounced.toLocaleString("en-IN")} from Gmail`
+                  : (accountTotals.recipients ?? 0) > 0
+                    ? `${percent(accountTotals.bounced, accountTotals.recipients ?? 0)} of recipients`
+                    : "No emails in this range"
               }
               accent="#d93025"
               info={METRIC_HELP.bounced}
@@ -416,9 +475,20 @@ export default function AdminAnalyticsPage() {
         <div className="skeleton-shimmer h-[340px] rounded-2xl" />
       ) : teamPoints.length > 0 ? (
         <div className="animate-fade-up" style={{ animationDelay: "160ms", animationFillMode: "both" }}>
-          <EmailsChart points={teamPoints} />
+          <EmailsChart points={teamPoints} splitSent={gmailCounted} />
         </div>
       ) : null)}
+
+      {/* ── Sent from Gmail, per mailbox ─────────────────────── */}
+      {!loading && !error && (
+        <GmailMailboxes
+          mailboxes={mailboxes}
+          memberName={(id) => {
+            const u = users.find((x) => x.userId === id);
+            return u ? u.displayUsername || u.email : null;
+          }}
+        />
+      )}
 
       {/* ── Members ─────────────────────────────────────────── */}
       <section
@@ -539,12 +609,20 @@ export default function AdminAnalyticsPage() {
                           </div>
                         </Link>
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-[var(--color-text)]">{u.totals.emailsSent.toLocaleString("en-IN")}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-[var(--color-text)]">
+                        {totalSent(u.totals).toLocaleString("en-IN")}
+                        {(u.totals.gmailSent ?? 0) > 0 && (
+                          <div className="whitespace-nowrap text-[11.5px] text-[var(--color-text-faint)]">
+                            {(u.totals.gmailSent ?? 0).toLocaleString("en-IN")} from Gmail
+                          </div>
+                        )}
+                      </td>
                       <OutcomeCell count={u.totals.opened} base={u.totals.openTracked} />
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-[var(--color-text)]">
                         {u.totals.replied.toLocaleString("en-IN")}
                       </td>
-                      <OutcomeCell count={u.totals.bounced} base={u.totals.recipients ?? u.totals.emailsSent} bad />
+                      {/* The share is of Nucleus recipients, so it's left out once Gmail bounces are in the count. */}
+                      <OutcomeCell count={u.totals.bounced} base={u.totals.gmailBounced ? 0 : u.totals.recipients ?? u.totals.emailsSent} bad />
                       <td
                         className="whitespace-nowrap px-4 py-3 text-[var(--color-text-muted)]"
                         title={u.totals.lastEmailAt ? new Date(u.totals.lastEmailAt).toLocaleString("en-IN") : "No emails in this range"}
@@ -565,7 +643,7 @@ export default function AdminAnalyticsPage() {
                         <Sparkline
                           buckets={sparkByUser.get(u.userId) ?? []}
                           max={sparkMax}
-                          label={`${u.totals.emailsSent} emails sent in this range`}
+                          label={`${totalSent(u.totals)} emails sent in this range`}
                         />
                       </td>
                       <td className="w-10 px-3 py-3 text-right" aria-hidden>

@@ -3,17 +3,18 @@
  * readable bars, and round axis ticks. Pure, so it is unit-testable.
  */
 
-/** One day: emails sent, and what has become of them since. */
-export type DayPoint = { date: string; sent: number; opened: number; replied: number; bounced: number };
+/** One day: emails sent from Nucleus, what has become of them since, and emails sent straight from Gmail. */
+export type DayPoint = { date: string; sent: number; gmailSent?: number; opened: number; replied: number; bounced: number };
 
 /** One day of a member's series as the analytics API returns it. */
-export type ApiDayPoint = { date: string; messages: number; opened?: number; replied?: number; bounced?: number };
+export type ApiDayPoint = { date: string; messages: number; gmailSent?: number; opened?: number; replied?: number; bounced?: number };
 
 /** API series → chart points. */
 export function apiSeriesToPoints(series: ApiDayPoint[]): DayPoint[] {
   return series.map((d) => ({
     date: d.date,
     sent: d.messages,
+    gmailSent: d.gmailSent ?? 0,
     opened: d.opened ?? 0,
     replied: d.replied ?? 0,
     bounced: d.bounced ?? 0,
@@ -24,11 +25,12 @@ export function apiSeriesToPoints(series: ApiDayPoint[]): DayPoint[] {
 export function teamAveragePoints(memberSeries: ApiDayPoint[][]): DayPoint[] {
   const first = memberSeries[0];
   if (!first || memberSeries.length === 0) return [];
-  const average = (i: number, field: "messages" | "opened" | "replied" | "bounced") =>
+  const average = (i: number, field: "messages" | "gmailSent" | "opened" | "replied" | "bounced") =>
     memberSeries.reduce((n, series) => n + (series[i]?.[field] ?? 0), 0) / memberSeries.length;
   return first.map((d, i) => ({
     date: d.date,
     sent: average(i, "messages"),
+    gmailSent: average(i, "gmailSent"),
     opened: average(i, "opened"),
     replied: average(i, "replied"),
     bounced: average(i, "bounced"),
@@ -48,7 +50,10 @@ export type Bucket = {
   label: string;
   /** Full period for the tooltip: "2 Oct – 8 Oct 2026". */
   rangeLabel: string;
+  /** From Nucleus. */
   sent: number;
+  /** Straight from Gmail. */
+  gmailSent: number;
   opened: number;
   replied: number;
   bounced: number;
@@ -81,6 +86,7 @@ function makeBucket(key: string, label: string, rangeLabel: string, days: DayPoi
     label,
     rangeLabel,
     sent: sum((d) => d.sent),
+    gmailSent: sum((d) => d.gmailSent ?? 0),
     opened: sum((d) => d.opened),
     replied: sum((d) => d.replied),
     bounced: sum((d) => d.bounced),

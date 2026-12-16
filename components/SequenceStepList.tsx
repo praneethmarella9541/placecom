@@ -465,7 +465,7 @@ function StepComposer({
   const canAttach = Boolean(step.id) && !disabled && Boolean(onUploadAttachments);
   const attachTitle = step.id
     ? "Attach files"
-    : "Save the sequence first — a new step has nowhere to keep files yet";
+    : "Save the scheduled send first — a new step has nowhere to keep files yet";
 
   /**
    * "Insert photo": each photo goes into the step body at the caret, uploading
@@ -664,7 +664,7 @@ function StepComposer({
                   template.attachments.length > 0 && onApplyTemplateAttachments;
                 if (copyFiles && !step.id) {
                   throw new Error(
-                    "Save the sequence first — a new step has nowhere to keep this template's attachments yet."
+                    "Save the scheduled send first — a new step has nowhere to keep this template's attachments yet."
                   );
                 }
                 const body =
@@ -1133,7 +1133,7 @@ function SequenceStepPreviewPane({
                     variableKey={key}
                     value={fallbacks[key] ?? ""}
                     onChange={(next) => onFallbackChange(key, next)}
-                    hint="Used for every recipient in this sequence with no value of their own."
+                    hint="Used for every recipient in this scheduled send with no value of their own."
                   />
                 ))}
               </div>

@@ -4,6 +4,7 @@ import { getUserOr401 } from "@/lib/request-auth";
 import { requireGmailAccessToken } from "@/lib/gmail-auth";
 import { checkThreadForReplyOrBounce, searchForBounceNotification } from "@/lib/email-thread-outcome";
 import { createServiceSupabase } from "@/lib/supabase-service";
+import { displayNames, resolveCampaignScope, type CampaignScope } from "@/lib/campaign-access";
 
 export const runtime = "nodejs";
 
@@ -17,6 +18,7 @@ type TrackingRow = {
   replied: boolean;
   bounced: boolean;
   campaign_name: string | null;
+  user_id: string;
 };
 
 /** Where one person is in a scheduled flow. Absent for an instant mass send. */
@@ -61,6 +63,8 @@ export type CampaignReport = {
   bounced: number;
   recipients: CampaignRecipient[];
   flow?: CampaignFlow;
+  /** Who sent it, when that is someone other than the viewer (an admin looking at a teammate's). */
+  sentBy?: string;
 };
 
 type FlowEnrollment = { email: string; status: string; next_run_at: string | null };
@@ -77,21 +81,23 @@ type FlowData = {
  * (the flow tables are not exposed to the browser), after checking the viewer owns it: either they
  * already have sent rows for it, or they are the person who scheduled it.
  */
-async function loadFlow(campaignId: string, userId: string, hasRows: boolean): Promise<FlowData | null> {
+async function loadFlow(campaignId: string, scope: CampaignScope, hasRows: boolean): Promise<FlowData | null> {
   let svc: ReturnType<typeof createServiceSupabase>;
   try {
     svc = createServiceSupabase();
   } catch {
     return null;
   }
-  const { data: seq } = await svc
+  let seqQuery = svc
     .from("sequences")
     .select("id, status, created_by")
     .eq("id", campaignId)
-    .eq("origin", "scheduled")
-    .maybeSingle();
+    .eq("origin", "scheduled");
+  if (scope.ownMailboxId) seqQuery = seqQuery.eq("mailbox_id", scope.ownMailboxId);
+  const { data: seq } = await seqQuery.maybeSingle();
   if (!seq) return null;
-  if (!hasRows && (seq as { created_by: string | null }).created_by !== userId) return null;
+  const createdBy = (seq as { created_by: string | null }).created_by;
+  if (!hasRows && !(createdBy === scope.userId || (scope.isAdmin && (createdBy === null || scope.userIds.includes(createdBy))))) return null;
 
   const [{ count: emailSteps }, { data: enrollments }] = await Promise.all([
     svc.from("sequence_steps").select("id", { count: "exact", head: true }).eq("sequence_id", campaignId).eq("kind", "email"),
@@ -132,14 +138,20 @@ function progressFor(e: FlowEnrollment, flowActive: boolean): CampaignRecipientP
 
 async function fetchTrackingRows(
   supabase: SupabaseClient,
-  userId: string,
+  scope: CampaignScope,
   campaignId: string
 ): Promise<TrackingRow[] | null> {
-  const { data } = await supabase
+  // An admin reads the team's rows (RLS only lets a user see their own, so that takes the service
+  // client); everyone else is limited to rows they sent.
+  let query = (scope.service ?? supabase)
     .from("email_tracking")
-    .select("id, to_address, gmail_thread_id, sent_at, opened, opened_at, replied, bounced, campaign_name")
-    .eq("user_id", userId)
+    .select("id, to_address, gmail_thread_id, sent_at, opened, opened_at, replied, bounced, campaign_name, user_id")
     .eq("campaign_id", campaignId);
+  query = scope.isAdmin
+    ? query.in("user_id", scope.userIds).or(`user_id.eq.${scope.userId},mailbox_id.is.null`)
+    : query.eq("user_id", scope.userId);
+  if (scope.ownMailboxId) query = query.eq("mailbox_id", scope.ownMailboxId);
+  const { data } = await query;
   return (data as TrackingRow[] | null) ?? null;
 }
 
@@ -217,6 +229,14 @@ function buildReport(campaignId: string, rows: TrackingRow[], flow: FlowData | n
   };
 }
 
+/** Names the sender on an admin's view of a teammate's campaign. */
+async function addSender(report: CampaignReport, rows: TrackingRow[], scope: CampaignScope) {
+  if (!scope.isAdmin || !scope.service) return;
+  const senderId = rows.find((r) => r.user_id !== scope.userId)?.user_id;
+  if (!senderId) return;
+  report.sentBy = (await displayNames(scope.service, [senderId])).get(senderId) ?? "A teammate";
+}
+
 /**
  * GET /api/campaigns/[campaignId] — Sent/Opened/Responded/Bounced for one
  * mass send.
@@ -233,14 +253,17 @@ export async function GET(request: Request, props: { params: Promise<{ campaignI
   const { supabase, user } = await getUserOr401(request);
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const rows = (await fetchTrackingRows(supabase, user.id, params.campaignId)) ?? [];
-  const flow = await loadFlow(params.campaignId, user.id, rows.length > 0);
+  const scope = await resolveCampaignScope(user.id, request);
+  const rows = (await fetchTrackingRows(supabase, scope, params.campaignId)) ?? [];
+  const flow = await loadFlow(params.campaignId, scope, rows.length > 0);
   // A flow that has not sent anything yet has no rows but is still a real campaign to look at.
   if (rows.length === 0 && !flow) {
     return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
   }
 
-  return NextResponse.json({ report: buildReport(params.campaignId, rows, flow) });
+  const report = buildReport(params.campaignId, rows, flow);
+  await addSender(report, rows, scope);
+  return NextResponse.json({ report });
 }
 
 /**
@@ -259,8 +282,9 @@ export async function POST(request: Request, props: { params: Promise<{ campaign
   const { supabase, user } = await getUserOr401(request);
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const rows = (await fetchTrackingRows(supabase, user.id, params.campaignId)) ?? [];
-  const flow = await loadFlow(params.campaignId, user.id, rows.length > 0);
+  const scope = await resolveCampaignScope(user.id, request);
+  const rows = (await fetchTrackingRows(supabase, scope, params.campaignId)) ?? [];
+  const flow = await loadFlow(params.campaignId, scope, rows.length > 0);
   if (rows.length === 0 && !flow) {
     return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
   }
@@ -275,7 +299,7 @@ export async function POST(request: Request, props: { params: Promise<{ campaign
     return true;
   });
   if (pending.length > 0) {
-    const auth = await requireGmailAccessToken(request);
+    const auth = await requireGmailAccessToken(request, { need: "read" });
     if (auth.ok) {
       const results = await Promise.all(
         pending.map(async (row) => {
@@ -283,7 +307,7 @@ export async function POST(request: Request, props: { params: Promise<{ campaign
           const threadOutcome = await checkThreadForReplyOrBounce(auth.accessToken, row.gmail_thread_id!, {
             mailboxAddress: auth.gmailAddress,
             firstSentAt: sinceMs,
-            mailboxKey: auth.mailboxOwnerId,
+            mailboxKey: auth.mailboxKey,
           }).catch(() => null);
           if (threadOutcome) return { id: row.id, outcome: threadOutcome };
 
@@ -292,7 +316,7 @@ export async function POST(request: Request, props: { params: Promise<{ campaign
           // thread itself came back empty.
           const bounced = await searchForBounceNotification(auth.accessToken, row.to_address, {
             sinceMs,
-            mailboxKey: auth.mailboxOwnerId,
+            mailboxKey: auth.mailboxKey,
           }).catch(() => false);
           return { id: row.id, outcome: bounced ? ("bounced" as const) : null };
         })
@@ -305,7 +329,7 @@ export async function POST(request: Request, props: { params: Promise<{ campaign
         // Every still-pending row in the same thread gets the same outcome.
         const sameThread = pendingAll.filter((r) => r.gmail_thread_id === checked?.gmail_thread_id);
         for (const row of sameThread.length ? sameThread : checked ? [checked] : []) {
-          const { error: updateErr } = await supabase
+          const { error: updateErr } = await (scope.service ?? supabase)
             .from("email_tracking")
             .update(
               outcome === "replied" ? { replied: true, replied_at: now } : { bounced: true, bounced_at: now }
@@ -320,5 +344,7 @@ export async function POST(request: Request, props: { params: Promise<{ campaign
     // Auth failure isn't fatal — return whatever was already settled.
   }
 
-  return NextResponse.json({ report: buildReport(params.campaignId, rows, flow) });
+  const report = buildReport(params.campaignId, rows, flow);
+  await addSender(report, rows, scope);
+  return NextResponse.json({ report });
 }

@@ -14,9 +14,11 @@ import { titleCase } from "@/lib/title-case";
 import { timeAgo, truncateChars } from "@/lib/utils";
 import type { SyncedCompanyRow } from "@/app/api/synced-contacts/companies/route";
 import { SyncedPersonModal } from "@/components/SyncedPersonModal";
+import { useCommonMailboxAccess } from "@/components/AccountSwitcher";
 import { SyncedCompanyModal } from "@/components/SyncedCompanyModal";
 import { ConnectionStrengthSettingsModal } from "@/components/ConnectionStrengthSettingsModal";
 import { SimpleDropdown, type DropdownOption } from "@/components/SimpleDropdown";
+import { useMailboxSourceLabels } from "@/lib/mailbox-source-labels";
 import { ShowMoreRow, useBucketLimit } from "@/components/BucketRowLimit";
 import {
   getSyncedContactsCache,
@@ -42,6 +44,12 @@ const STRENGTH_OPTIONS: DropdownOption<StrengthFilter>[] = [
 ];
 
 type ViewMode = "people" | "companies";
+
+/**
+ * BYOM: which mailboxes a contact came from. Contacts are one deduplicated, org-wide book — this
+ * only narrows what is shown, so "All" lists every unique contact exactly once.
+ */
+type SourceFilter = string;
 
 function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -74,6 +82,7 @@ export function SyncedContactsSection({
   onAddToDirectory: (input: DirectoryContactInput) => void;
 }) {
   const [viewMode, setViewMode] = useState<ViewMode>("people");
+  const { canDriveContactSync } = useCommonMailboxAccess();
   // Reactive read of the shared cache (lib/synced-contacts-prefetch.ts) —
   // warmed by ContactDirectory on mount, so this is usually already populated
   // by the time a user opens this section; re-renders automatically if a
@@ -90,6 +99,7 @@ export function SyncedContactsSection({
   const [companiesError, setCompaniesError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [strengthFilter, setStrengthFilter] = useState<StrengthFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [strengthSettingsOpen, setStrengthSettingsOpen] = useState(false);
   const [selectedPerson, setSelectedPerson] = useState<SyncedContactRow | null>(null);
   const [selectedCompany, setSelectedCompany] = useState<SyncedCompanyRow | null>(null);
@@ -189,6 +199,9 @@ export function SyncedContactsSection({
   const filteredContacts = useMemo(() => {
     const q = search.trim().toLowerCase();
     let rows = contacts;
+    if (sourceFilter === "common") rows = rows.filter((c) => c.sources?.common);
+    else if (sourceFilter.startsWith("mb:")) rows = rows.filter((c) => c.sources?.mailboxIds?.includes(sourceFilter.slice(3)));
+    else if (sourceFilter === "byom") rows = rows.filter((c) => c.sources && (c.sources.mine || c.sources.others));
     if (strengthFilter !== "all") {
       rows = rows.filter((c) => (c.connection_strength ?? "No communication") === strengthFilter);
     }
@@ -201,7 +214,19 @@ export function SyncedContactsSection({
         (c.domain ?? "").toLowerCase().includes(q)
       );
     });
-  }, [contacts, search, strengthFilter]);
+  }, [contacts, search, strengthFilter, sourceFilter]);
+
+  // Present only while the BYOM module is on (the API omits `sources` otherwise).
+  const mailboxLabels = useMailboxSourceLabels();
+  const sourceOptions: DropdownOption<SourceFilter>[] = [
+    { value: "all", label: "All contacts" },
+    { value: "common", ...mailboxLabels.commonParts },
+    ...mailboxLabels.individual,
+  ];
+  const hasSources = useMemo(
+    () => contacts.some((c) => c.sources) || companies.some((c) => c.sources),
+    [contacts, companies]
+  );
 
   const buckets = useMemo(() => {
     const groups = new Map<EmailConnectionStrength, SyncedContactRow[]>();
@@ -219,6 +244,9 @@ export function SyncedContactsSection({
   const filteredCompanies = useMemo(() => {
     const q = search.trim().toLowerCase();
     let rows = companies;
+    if (sourceFilter === "common") rows = rows.filter((c) => c.sources?.common);
+    else if (sourceFilter.startsWith("mb:")) rows = rows.filter((c) => c.sources?.mailboxIds?.includes(sourceFilter.slice(3)));
+    else if (sourceFilter === "byom") rows = rows.filter((c) => c.sources?.byom);
     if (strengthFilter !== "all") {
       rows = rows.filter((c) => c.bestConnectionStrength === strengthFilter);
     }
@@ -226,7 +254,7 @@ export function SyncedContactsSection({
     return rows.filter(
       (c) => c.companyName.toLowerCase().includes(q) || c.domain.toLowerCase().includes(q)
     );
-  }, [companies, search, strengthFilter]);
+  }, [companies, search, strengthFilter, sourceFilter]);
 
   const companyBuckets = useMemo(() => {
     const groups = new Map<EmailConnectionStrength, SyncedCompanyRow[]>();
@@ -277,7 +305,9 @@ export function SyncedContactsSection({
   return (
     // No heading or top border of its own: the caller (ContactDirectory) now
     // renders this inside a collapsible card that supplies both.
-    <div className="space-y-4 pt-4">
+    // The minimum height leaves room under the filters for an open dropdown: that card clips
+    // overflow, so with few or no contacts the list of sources would be cut off.
+    <div className="min-h-[34rem] space-y-4 pt-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p
@@ -288,6 +318,7 @@ export function SyncedContactsSection({
             {statusLine}
           </p>
         </div>
+        {canDriveContactSync && (
         <button
           data-testid="synced-contacts-sync-btn"
           type="button"
@@ -305,6 +336,7 @@ export function SyncedContactsSection({
             syncing ? "Pause syncing" : paused ? "Resume syncing" : "Sync from mailbox"
           )}
         </button>
+        )}
       </div>
 
       {syncing && (
@@ -366,6 +398,14 @@ export function SyncedContactsSection({
               className="input-field w-full pl-9 text-[13px]"
             />
           </div>
+          {hasSources && (
+            <SimpleDropdown
+              label="Source"
+              value={sourceFilter}
+              options={sourceOptions}
+              onChange={setSourceFilter}
+            />
+          )}
           <SimpleDropdown
             label="Strength"
             value={strengthFilter}

@@ -247,8 +247,8 @@ export function SequenceRecipientsTab({ sequence, enrollments, loading, onChange
           <p className="mt-3 text-[12.5px] text-[var(--color-text-faint)]">
             {titleCase(
               sequence.status === "draft"
-                ? "This sequence is not enabled yet — recipients start receiving email once you enable it."
-                : "This sequence is disabled — no email goes out. Everyone below keeps their place and resumes from there when you enable it.",
+                ? "This scheduled send is not enabled yet — recipients start receiving email once you enable it."
+                : "This scheduled send is disabled — no email goes out. Everyone below keeps their place and resumes from there when you enable it.",
             )}
           </p>
         ) : null}
@@ -299,7 +299,7 @@ export function SequenceRecipientsTab({ sequence, enrollments, loading, onChange
                       ? // Same reason the pill says "On hold": with the sequence
                         // disabled the scheduler never claims this row, so a
                         // "Next"/"Due" time would name a moment nothing happens at.
-                        titleCase("Waiting — the sequence is disabled")
+                        titleCase("Waiting — the scheduled send is disabled")
                       : e.nextRunAt
                         ? new Date(e.nextRunAt).getTime() <= Date.now()
                           ? // The scheduler is an external cron hitting /api/cron/sequences on

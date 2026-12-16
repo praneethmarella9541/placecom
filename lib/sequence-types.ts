@@ -105,6 +105,9 @@ export type SequenceListItem = Pick<
   counts: EnrollmentCounts;
   /** Earliest time the scheduler will next send for this flow; null when nothing is queued. */
   nextRunAt: string | null;
+  /** Who scheduled it. Set only when the viewer sees more than their own (an admin, or a BYOM owner). */
+  createdByName?: string | null;
+  createdByMe?: boolean;
 };
 
 export type SequenceEnrollment = {

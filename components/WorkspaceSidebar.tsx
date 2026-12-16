@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronLeft,
   Contact,
+  Database,
   FileText,
   Folder,
   Frame,
@@ -26,6 +27,7 @@ import {
   UserRound,
   Users,
   Workflow,
+  Zap,
 } from "lucide-react";
 import { signOutOnServer } from "@/lib/client-auth";
 import { prefetchAdminTeamData } from "@/lib/admin-team-prefetch";
@@ -47,7 +49,7 @@ const myAnalyticsLink = { href: "/analytics", label: "My Analytics", Icon: BarCh
 
 const commsNav = [
   { href: "/inbox", label: "Mail", Icon: Mail },
-  { href: "/sequences", label: "Scheduled", Icon: Workflow },
+  { href: "/scheduled", label: "Scheduled", Icon: Workflow },
   { href: "/campaigns", label: "Campaigns", Icon: Megaphone },
   // Broadcasting renders only the WhatsApp broadcast panel, so it maps to the
   // whatsapp feature and appears and disappears with it.
@@ -59,6 +61,8 @@ const commsNav = [
 
 const pipelineNav: readonly { href: string; label: string; Icon: React.ElementType }[] = [
   { href: "/crm", label: "CRM", Icon: KanbanSquare },
+  { href: "/data", label: "Data", Icon: Database },
+  { href: "/workflows", label: "Workflows", Icon: Zap },
 ];
 
 const opsNav = [

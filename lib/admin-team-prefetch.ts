@@ -6,10 +6,13 @@
 import type { FeatureKey } from "@/lib/feature-access";
 import type { TeamGroup } from "@/components/AdminGroupsPanel";
 import { filterAvailableExotelNumbers } from "@/lib/admin-exotel-select";
+import type { MailboxAccessLevel } from "@/lib/mailbox-context-shared";
 
 export type AdminTeamMember = {
   id: string;
   email: string | null;
+  /** Created by Google sign-in: there is no platform password to set. */
+  googleSignIn?: boolean;
   displayUsername: string | null;
   jobTitle: string | null;
   bio: string | null;
@@ -21,6 +24,12 @@ export type AdminTeamMember = {
   groupName: string | null;
   openaiTokenLimit: number | null;
   tokensUsed: number;
+  /** BYOM: the member's own connected mailbox, if any. Absent when the module is off. */
+  ownMailbox?: { address: string | null; status: string } | null;
+  /** BYOM: effective access to the common mailbox (see lib/mailbox-context.ts). Absent when the module is off. */
+  commonAccess?: MailboxAccessLevel;
+  /** True when an admin set it, false when it is the default. */
+  commonAccessExplicit?: boolean;
 };
 
 export type AdminTeamPrefetchSnapshot = {

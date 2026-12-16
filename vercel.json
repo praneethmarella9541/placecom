@@ -14,6 +14,9 @@
     },
     "app/api/cron/gmail-sent/route.ts": {
       "maxDuration": 300
+    },
+    "app/api/cron/workflows/route.ts": {
+      "maxDuration": 300
     }
   }
 }

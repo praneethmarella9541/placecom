@@ -79,7 +79,7 @@ export function SequenceSettingsTab({ sequence, scheduled, saving, onChange }: P
         {scheduled ? null : (
           <Row
             label="Daily send limit"
-            hint="Caps how many emails this sequence sends per day. Gmail's quota is shared with the rest of the app."
+            hint="Caps how many emails go out per day from this scheduled send. Gmail's quota is shared with the rest of the app."
           >
             <input
               data-testid="sequence-daily-limit"
@@ -109,7 +109,7 @@ export function SequenceSettingsTab({ sequence, scheduled, saving, onChange }: P
         <Toggle
           testId="sequence-include-signature"
           label="Include signature"
-          hint="Append the signature below to every email in this sequence."
+          hint="Append the signature below to every email in this scheduled send."
           checked={sequence.includeSignature}
           disabled={saving}
           onChange={(v) => onChange({ includeSignature: v })}

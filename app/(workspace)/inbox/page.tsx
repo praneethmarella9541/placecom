@@ -110,6 +110,7 @@ import { cleanMailSnippet, cn, formatDate, formatMailListDate, formatMessageHead
 import { titleCase } from "@/lib/title-case";
 import { useModuleVisibility } from "@/lib/module-visibility";
 import { useAllowDelete } from "@/lib/use-allow-delete";
+import { useMailboxAccess } from "@/components/AccountSwitcher";
 import {
   buildDateSearchClauses,
   buildExclusionTokens,
@@ -1194,6 +1195,11 @@ export default function InboxPage() {
   // Templates button in the composer footer.
   const templatesEnabled = useModuleVisibility().isVisible("mailTemplates");
   const allowDelete = useAllowDelete();
+  // BYOM: limited access to the common mailbox hides what it can't do. The server refuses
+  // those actions regardless; this only keeps the buttons from promising them.
+  const mailboxAccess = useMailboxAccess();
+  const canReply = mailboxAccess.can("reply");
+  const canSend = mailboxAccess.can("send");
   const topbarActionsNode = useWorkspaceTopbarActionsNode();
   // Gmail lines its search bar up with the start of the mail list. The bar lives in
   // the shared top bar, after "Comms / Mail", so it's pushed right by however far
@@ -5194,6 +5200,7 @@ export default function InboxPage() {
   );
 
   function openNewCompose() {
+    if (!canSend) return;
     setComposeKind("new");
     setComposeThreadId(null);
     setComposeInReplyToId(null);
@@ -5241,7 +5248,7 @@ export default function InboxPage() {
 
   /** `target`: the message whose Reply was clicked; without one, the thread's last message. */
   async function openReply(mode: "reply" | "replyAll", target?: MsgView) {
-    if (!selectedId || !messages?.length) return;
+    if (!canReply || !selectedId || !messages?.length) return;
     const last = target ?? messages[messages.length - 1];
     const me = await resolveMyEmail();
     const { to, cc } = replyRecipients(last, mode, me);
@@ -5267,7 +5274,8 @@ export default function InboxPage() {
    * The subject is prefixed with "Fwd:" and the last message body is quoted.
    */
   function openForward(target?: MsgView) {
-    if (!messages?.length) return;
+    // Forwarding starts a new conversation, so it needs what new mail needs.
+    if (!canSend || !messages?.length) return;
     const last = target ?? messages[messages.length - 1];
     const fwdSubject = last.subject.startsWith("Fwd:")
       ? last.subject
@@ -6503,6 +6511,7 @@ export default function InboxPage() {
           )}
           </div>
 
+          {canSend && (
           <button
             data-testid="inbox-topbar-compose-btn"
             type="button"
@@ -6512,6 +6521,7 @@ export default function InboxPage() {
             <PencilLine className="h-4 w-4" strokeWidth={2} />
             {titleCase("Compose")}
           </button>
+          )}
         </div>,
         topbarActionsNode,
       )
@@ -6544,6 +6554,7 @@ export default function InboxPage() {
       >
         {/* Compose — Gmail pill button. Refresh lives in the list toolbar, as in Gmail. */}
         <div className="flex items-center gap-2 px-3 py-2">
+          {canSend && (
           <button
             data-testid="inbox-compose-btn"
             type="button"
@@ -6553,6 +6564,7 @@ export default function InboxPage() {
             <PencilLine className="h-[18px] w-[18px] shrink-0" strokeWidth={2} />
             {titleCase("Compose")}
           </button>
+          )}
         </div>
 
         {/* Folder nav: Inbox / Starred / Sent / Drafts */}
@@ -6756,6 +6768,7 @@ export default function InboxPage() {
         {/* Mobile mail nav — compose + primary folders (replaces left rail) */}
         <div className="z-20 flex shrink-0 flex-col border-b border-[var(--color-border)] bg-[var(--color-surface)] md:hidden">
           <div className="flex items-center gap-2 border-b border-[var(--color-border)] px-3 py-2">
+            {canSend && (
             <button
               type="button"
               onClick={() => openNewCompose()}
@@ -6764,6 +6777,7 @@ export default function InboxPage() {
               <PencilLine className="h-4 w-4 shrink-0" strokeWidth={2} />
               {titleCase("Compose")}
             </button>
+            )}
             <button
               type="button"
               onClick={() => void handleMailListRefresh()}
@@ -7501,13 +7515,13 @@ export default function InboxPage() {
                           isLast={row.isLast}
                           trackingRow={trackingMap[row.message.id]}
                           myEmail={myEmail}
-                          onReply={() => openReply("reply", row.message)}
+                          onReply={canReply ? () => openReply("reply", row.message) : undefined}
                           onReplyAll={
-                            replyAllAddsRecipients(row.message)
+                            canReply && replyAllAddsRecipients(row.message)
                               ? () => openReply("replyAll", row.message)
                               : undefined
                           }
-                          onForward={() => openForward(row.message)}
+                          onForward={canReply ? () => openForward(row.message) : undefined}
                           onToggleStar={(next) => void toggleMessageStar(row.message.id, next)}
                         />
                         {/* The inline reply renders here (GmailComposeDialog portals into
@@ -7519,7 +7533,7 @@ export default function InboxPage() {
                     )
                   )}
 
-                  {!inlineReplyOpen && (
+                  {canReply && !inlineReplyOpen && (
                     <GmailInlineReply
                       onStartReply={() => openReply("reply")}
                       onStartReplyAll={lastMessageHasReplyAll ? () => openReply("replyAll") : undefined}

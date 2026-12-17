@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { inviteEligibility } from "@/lib/invite-eligibility";
 import { commonMailboxId, ensureCommonMailbox, isByomEnabled } from "@/lib/mailbox-context";
 import { isMailboxAccessLevel } from "@/lib/mailbox-context-shared";
 import { invalidateMailboxTokenCache } from "@/lib/mailbox-google-token";
@@ -16,7 +17,8 @@ export const INVITE_TTL_HOURS = 24;
  * is what proves the address is theirs. Best effort — returns whether they joined; a failure just
  * leaves them on /no-access.
  *
- * Someone already on a team, or an admin, is left alone.
+ * Someone already on a team, or an admin, is left alone — except a newcomer the sign-up itself just
+ * made admin of an empty workspace (lib/invite-eligibility.ts), who gives that up and joins.
  */
 export async function acceptPendingInvite(
   svc: SupabaseClient,
@@ -35,14 +37,15 @@ export async function acceptPendingInvite(
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
-  let { data: found, error } = await find("id, org_owner_id, access_level, group_id");
+  let { data: found, error } = await find("id, org_owner_id, access_level, created_at, group_id");
   // 0106 (invite groups) not applied: accept without a group rather than not at all.
-  if (error && /group_id/i.test(error.message ?? "")) ({ data: found, error } = await find("id, org_owner_id, access_level"));
+  if (error && /group_id/i.test(error.message ?? "")) ({ data: found, error } = await find("id, org_owner_id, access_level, created_at"));
   if (error || !found) return false; // none, or 0105 not applied
-  const invite = found as unknown as { id: string; org_owner_id: string; access_level: unknown; group_id?: string | null };
+  const invite = found as unknown as { id: string; org_owner_id: string; access_level: unknown; created_at: string; group_id?: string | null };
 
-  const { data: profile } = await svc.from("profiles").select("role, mailbox_owner_id").eq("id", params.userId).maybeSingle();
-  if (profile?.role === "admin" || profile?.mailbox_owner_id) return false;
+  const { data: profile } = await svc.from("profiles").select("role, mailbox_owner_id, created_at").eq("id", params.userId).maybeSingle();
+  const eligibility = await inviteEligibility(svc, params.userId, profile, invite.created_at);
+  if (eligibility === "no") return false;
 
   const now = new Date().toISOString();
   const orgOwnerId = invite.org_owner_id;
@@ -57,6 +60,13 @@ export async function acceptPendingInvite(
         ...(groupId ? { group_id: groupId } : {}),
       });
   if (joinErr) return false;
+
+  if (eligibility === "join-from-own-workspace") {
+    // Their Gmail was filed as that workspace's common mailbox. An account has one mailboxes row, so
+    // it has to go before the Gmail can be connected as their own.
+    const { error: boxErr } = await svc.from("mailboxes").delete().eq("owner_user_id", params.userId).eq("mailbox_type", "common");
+    if (boxErr) console.error("[team-invites] could not clear the old workspace's mailbox", boxErr.message);
+  }
 
   await svc.from("team_invites").update({ accepted_at: now, accepted_user_id: params.userId }).eq("id", invite.id);
 

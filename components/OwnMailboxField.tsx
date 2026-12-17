@@ -35,7 +35,8 @@ export function OwnMailboxField({ role }: { role: string }) {
           redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/inbox")}`,
           scopes: GOOGLE_OAUTH_SCOPES,
           // Same as the login page: consent re-issues the refresh token the mailbox needs.
-          queryParams: { access_type: "offline", include_granted_scopes: "true", prompt: "consent" },
+          // include_granted_scopes must stay "false", or Google shows its "unverified app" screen (app/page.tsx).
+          queryParams: { access_type: "offline", include_granted_scopes: "false", prompt: "consent" },
         },
       });
       if (error) throw error;
